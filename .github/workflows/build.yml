@@ -82,57 +82,9 @@ jobs:
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
-          cp arch/arm/boot/zImage ../zImage-dtb
 
-      - name: Pack zImage with UART0 Checkpoints and TI tichksum
+      - name: Pack clean zImage with AVM EVA header and TI tichksum
         run: |
-          cat << 'EOF' > stub.S
-          .syntax unified
-          .text
-          .globl _start
-          _start:
-              mrs r0, cpsr
-              orr r0, r0, #0xc0
-              msr cpsr_c, r0
-
-              adr r1, msg_start
-              bl puts
-
-              mrc p15, 0, r0, c1, c0, 0
-              bic r0, r0, #0x0005
-              bic r0, r0, #0x1000
-              mcr p15, 0, r0, c1, c0, 0
-              mov r0, #0
-              mcr p15, 0, r0, c7, c7, 0
-              mcr p15, 0, r0, c8, c7, 0
-
-              adr r1, msg_jump
-              bl puts
-
-              mov r0, #0
-              ldr r1, =0x0607
-              mov r2, #0
-              b zimage_start
-
-          puts:
-              ldr r3, =0x01c20000
-          1:  ldrb r4, [r1], #1
-              cmp r4, #0
-              bxeq lr
-          2:  ldr r5, [r3, #0x14]
-              tst r5, #0x20
-              beq 2b
-              str r4, [r3]
-              b 1b
-
-          msg_start: .asciz "\r\n[STUB] UART0 ALIVE\r\n"
-          msg_jump:  .asciz "[STUB] CACHES OFF -> JUMPING TO ZIMAGE\r\n"
-          .align 4
-          .ltorg
-          zimage_start:
-          EOF
-          arm-linux-gnueabi-gcc -march=armv5te -nostdlib -c stub.S -o stub.o
-          arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           python3 - << 'EOF'
           import struct
           def ti_crc32(d):
@@ -142,14 +94,14 @@ jobs:
                   for _ in range(8):
                       c = (0xedb88320 ^ (c >> 1)) if (c & 1) else (c >> 1)
               return c & 0xffffffff
-          payload = open("stub.bin", "rb").read() + open("zImage-dtb", "rb").read()
+          payload = open("linux-5.10.275/arch/arm/boot/zImage", "rb").read()
           pad = (256 - (len(payload) % 256)) % 256
           payload += b"\x00" * pad
           hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
           body = hdr + payload + b"\x23\x52\x43\x43"
           crc = struct.pack("<I", ti_crc32(body))
           open("kernel.image", "wb").write(body + crc)
-          print(f"kernel.image size: {len(body) + 4} bytes (padded with {pad} bytes)")
+          print(f"Clean kernel.image size: {len(body) + 4} bytes")
           EOF
 
       - name: Upload kernel.image artifact
