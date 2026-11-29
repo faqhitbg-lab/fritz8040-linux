@@ -7,18 +7,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies and ARM BusyBox
+      - name: Install build dependencies
         run: |
-          sudo dpkg --add-architecture armel
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 \
-            busybox-static:armel
+            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3
 
       - name: Create initramfs root filesystem
         run: |
           mkdir -p rootfs/{bin,sbin,proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
-          cp /bin/busybox rootfs/bin/busybox
+          wget -O rootfs/bin/busybox https://busybox.net
           chmod +x rootfs/bin/busybox
           for cmd in sh ash ls cp mv rm mkdir rmdir cat echo mount umount ifconfig route telnetd sleep dmesg ps kill grep sed awk vi dd chmod chown ln df du free top udhcpc; do
             ln -s busybox rootfs/bin/$cmd
