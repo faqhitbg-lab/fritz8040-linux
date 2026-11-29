@@ -83,8 +83,12 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
 
-      - name: Pack clean zImage with 8-byte AVM EVA header and TI tichksum
+      - name: Pack zImage as uImage with TI tichksum
         run: |
+          mkimage -A arm -O linux -T kernel -C none \
+            -a 0x80008000 -e 0x80008000 -n "Fritz8040-Linux" \
+            -d linux-5.10.275/arch/arm/boot/zImage uImage.raw
+
           python3 - << 'EOF'
           import struct
           def ti_crc32(d):
@@ -94,14 +98,12 @@ jobs:
                   for _ in range(8):
                       c = (0xedb88320 ^ (c >> 1)) if (c & 1) else (c >> 1)
               return c & 0xffffffff
-          payload = open("linux-5.10.275/arch/arm/boot/zImage", "rb").read()
-          pad = (256 - (len(payload) % 256)) % 256
-          payload += b"\x00" * pad
-          hdr = struct.pack("<II", 0xfeed1281, len(payload))
-          body = hdr + payload + b"\x23\x52\x43\x43"
+          body = open("uImage.raw", "rb").read()
+          pad = (256 - (len(body) % 256)) % 256
+          body += b"\x00" * pad + b"\x23\x52\x43\x43"
           crc = struct.pack("<I", ti_crc32(body))
           open("kernel.image", "wb").write(body + crc)
-          print(f"Clean 8-byte header kernel.image size: {len(body) + 4} bytes")
+          print(f"uImage + tichksum kernel.image size: {len(body) + 4} bytes")
           EOF
 
       - name: Upload kernel.image artifact
