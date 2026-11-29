@@ -11,7 +11,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 git
+            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3
 
       - name: Create initramfs root filesystem
         run: |
@@ -50,6 +50,8 @@ jobs:
           tar -xf "$K_FILE"
           cd linux-5.10.275
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+          sed -i 's/=m/=n/g' .config
+          ./scripts/config --disable CONFIG_MODULES
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
           ./scripts/config --enable CONFIG_SERIAL_8250
@@ -79,10 +81,18 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
 
-      - name: Append DM6446/DM6444 DTB and Pack AVM EVA kernel.image
+      - name: Append DTB, Pack AVM EVA Header and Apply TI tichksum
         run: |
           python3 - << 'EOF'
-          import struct, zlib
+          import struct
+
+          def ti_crc32(data):
+              crc = 0xffffffff
+              for b in data:
+                  crc ^= b
+                  for _ in range(8):
+                      crc = (0xedb88320 ^ (crc >> 1)) if (crc & 1) else (crc >> 1)
+              return crc & 0xffffffff
 
           with open("linux-5.10.275/arch/arm/boot/zImage", "rb") as f:
               zimage = f.read()
@@ -101,15 +111,13 @@ jobs:
           entry_addr = 0x80008000
           header = struct.pack("<IIII", magic, size, load_addr, entry_addr)
 
-          payload = header + zimage
-          pad_len = (256 - (len(payload) % 256)) % 256
-          payload += b"\xff" * pad_len
-          crc = zlib.crc32(payload) & 0xffffffff
-          final_image = payload + struct.pack("<I", crc)
+          body = header + zimage + b"\x23\x52\x43\x43"
+          crc = ti_crc32(body)
+          final_image = body + struct.pack("<I", crc)
 
           with open("kernel.image", "wb") as f:
               f.write(final_image)
-          print(f"Created kernel.image: {len(final_image)} bytes, CRC32: 0x{crc:08x}")
+          print(f"Created kernel.image: {len(final_image)} bytes, TI CRC32: 0x{crc:08x}")
           EOF
 
       - name: Upload kernel.image artifact
