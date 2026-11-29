@@ -56,8 +56,7 @@ jobs:
           ./scripts/config --disable CONFIG_MODULES
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
-          ./scripts/config --enable CONFIG_ARM_APPENDED_DTB
-          ./scripts/config --enable CONFIG_ARM_ATAG_DTB_COMPAT
+          ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
           ./scripts/config --enable CONFIG_DEBUG_LL
           ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DMx_UART0
           ./scripts/config --enable CONFIG_EARLY_PRINTK
@@ -86,9 +85,9 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M video=davincifb:vid0=720x576x16,2500K:osd0=720x576x16,1350K:osd1=720x576x4,450K"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage dtbs
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
 
-      - name: Append DTB, Pack AVM EVA Header and Apply TI tichksum
+      - name: Pack AVM EVA Header with ARM MachID and Apply TI tichksum
         run: |
           python3 - << 'EOF'
           import struct
@@ -104,18 +103,21 @@ jobs:
           with open("linux-5.10.275/arch/arm/boot/zImage", "rb") as f:
               zimage = f.read()
 
-          dtb_path = "linux-5.10.275/arch/arm/boot/dts/dm6446-evm.dtb"
-          with open(dtb_path, "rb") as f:
-              zimage += f.read()
-          print("Appended dm6446-evm.dtb successfully")
+          # 8-byte ARM machine ID shim for TI DaVinci DM644x EVM (mach-type 0x0607 = 1543):
+          # mov r0, #0        -> 0xe3a00000
+          # ldr r1, [pc, #0]  -> 0xe59f1000
+          # b +4              -> 0xea000000
+          # .word 0x00000607  -> 0x00000607
+          mach_shim = struct.pack("<IIII", 0xe3a00000, 0xe59f1000, 0xea000000, 0x00000607)
+          payload = mach_shim + zimage
 
           magic = 0xfeed1281
-          size = len(zimage)
+          size = len(payload)
           load_addr = 0x80008000
           entry_addr = 0x80008000
           header = struct.pack("<IIII", magic, size, load_addr, entry_addr)
 
-          body = header + zimage + b"\x23\x52\x43\x43"
+          body = header + payload + b"\x23\x52\x43\x43"
           crc = ti_crc32(body)
           final_image = body + struct.pack("<I", crc)
 
