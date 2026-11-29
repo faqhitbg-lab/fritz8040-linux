@@ -11,12 +11,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3
+            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 git
 
       - name: Create initramfs root filesystem
         run: |
           mkdir -p rootfs/{bin,sbin,proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
-          wget -O rootfs/bin/busybox https://busybox.net
+          BB_HOST="https://busybox.net"
+          BB_PATH="1.35.0-armel-linux-musl/busybox"
+          wget -O rootfs/bin/busybox "$BB_HOST/$BB_PATH"
           chmod +x rootfs/bin/busybox
           for cmd in sh ash ls cp mv rm mkdir rmdir cat echo mount umount ifconfig route telnetd sleep dmesg ps kill grep sed awk vi dd chmod chown ln df du free top udhcpc; do
             ln -s busybox rootfs/bin/$cmd
@@ -42,9 +44,11 @@ jobs:
 
       - name: Download and configure Linux Kernel for TI DM6444
         run: |
-          wget -q https://kernel.org
-          tar -xf linux-4.19.322.tar.xz
-          cd linux-4.19.322
+          K_HOST="https://kernel.org"
+          K_FILE="linux-5.10.275.tar.xz"
+          wget -O "$K_FILE" "$K_HOST/$K_FILE"
+          tar -xf "$K_FILE"
+          cd linux-5.10.275
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
@@ -80,10 +84,10 @@ jobs:
           python3 - << 'EOF'
           import struct, zlib
 
-          with open("linux-4.19.322/arch/arm/boot/zImage", "rb") as f:
+          with open("linux-5.10.275/arch/arm/boot/zImage", "rb") as f:
               zimage = f.read()
 
-          dtb_path = "linux-4.19.322/arch/arm/boot/dts/dm6446-evm.dtb"
+          dtb_path = "linux-5.10.275/arch/arm/boot/dts/dm6446-evm.dtb"
           try:
               with open(dtb_path, "rb") as f:
                   zimage += f.read()
