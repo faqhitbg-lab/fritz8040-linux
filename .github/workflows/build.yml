@@ -7,25 +7,23 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies
+      - name: Install build dependencies and ARM BusyBox
         run: |
+          sudo dpkg --add-architecture armel
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 git
-
-      - name: Build static BusyBox (ARM)
-        run: |
-          git clone --depth 1 --branch 1_36_1 https://github.com busybox-1.36.1
-          cd busybox-1.36.1
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
-          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CONFIG_PREFIX=../rootfs install
+            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 \
+            busybox-static:armel
 
       - name: Create initramfs root filesystem
         run: |
-          mkdir -p rootfs/{proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
+          mkdir -p rootfs/{bin,sbin,proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
+          cp /bin/busybox rootfs/bin/busybox
+          chmod +x rootfs/bin/busybox
+          for cmd in sh ash ls cp mv rm mkdir rmdir cat echo mount umount ifconfig route telnetd sleep dmesg ps kill grep sed awk vi dd chmod chown ln df du free top udhcpc; do
+            ln -s busybox rootfs/bin/$cmd
+          done
+          ln -s ../bin/busybox rootfs/sbin/init
           cat << 'EOF' > rootfs/init
           #!/bin/sh
           mount -t proc none /proc
@@ -52,14 +50,11 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
-          # Serial Console (UART0)
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
-          # Ethernet (TI EMAC + Infineon ADM7001 Generic PHY)
           ./scripts/config --enable CONFIG_TI_DAVINCI_EMAC
           ./scripts/config --enable CONFIG_PHYLIB
           ./scripts/config --enable CONFIG_FIXED_PHY
-          # USB Host + Storage + Gamepads
           ./scripts/config --enable CONFIG_USB
           ./scripts/config --enable CONFIG_USB_MUSB_HDRC
           ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
@@ -67,19 +62,16 @@ jobs:
           ./scripts/config --enable CONFIG_VFAT_FS
           ./scripts/config --enable CONFIG_EXT4_FS
           ./scripts/config --enable CONFIG_INPUT_JOYDEV
-          # Video Output (DM644x VPBE / Framebuffer)
           ./scripts/config --enable CONFIG_FB
           ./scripts/config --enable CONFIG_FB_DAVINCI
           ./scripts/config --enable CONFIG_MEDIA_SUPPORT
           ./scripts/config --enable CONFIG_MEDIA_PLATFORM_SUPPORT
           ./scripts/config --enable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
-          # Audio (TI McASP + ALSA)
           ./scripts/config --enable CONFIG_SOUND
           ./scripts/config --enable CONFIG_SND
           ./scripts/config --enable CONFIG_SND_SOC
           ./scripts/config --enable CONFIG_SND_DAVINCI_SOC
           ./scripts/config --enable CONFIG_SND_DAVINCI_SOC_MCASP
-          # Kernel Boot Command Line
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 mem=64M video=davincifb:vid0=720x576x16,2500K:osd0=720x576x16,1350K:osd1=720x576x4,450K"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
