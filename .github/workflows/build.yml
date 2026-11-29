@@ -57,9 +57,8 @@ jobs:
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
           ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
-          ./scripts/config --enable CONFIG_OF
-          ./scripts/config --enable CONFIG_ARM_APPENDED_DTB
-          ./scripts/config --enable CONFIG_ARM_ATAG_DTB_COMPAT
+          ./scripts/config --disable CONFIG_OF
+          ./scripts/config --disable CONFIG_ARM_APPENDED_DTB
           ./scripts/config --enable CONFIG_DEBUG_LL
           ./scripts/config --enable CONFIG_DEBUG_UART_8250
           ./scripts/config --set-val CONFIG_DEBUG_UART_PHYS 0x01c20000
@@ -82,10 +81,10 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage dtbs
-          cat arch/arm/boot/zImage arch/arm/boot/dts/dm6446-evm.dtb > ../zImage-dtb
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
+          cp arch/arm/boot/zImage ../zImage-dtb
 
-      - name: Pack zImage with UART0 Checkpoints, DTB and TI tichksum
+      - name: Pack zImage with UART0 Checkpoints and TI tichksum
         run: |
           cat << 'EOF' > stub.S
           .syntax unified
