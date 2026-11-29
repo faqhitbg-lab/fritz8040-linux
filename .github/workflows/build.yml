@@ -57,6 +57,9 @@ jobs:
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
           ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
+          ./scripts/config --enable CONFIG_OF
+          ./scripts/config --enable CONFIG_ARM_APPENDED_DTB
+          ./scripts/config --enable CONFIG_ARM_ATAG_DTB_COMPAT
           ./scripts/config --enable CONFIG_DEBUG_LL
           ./scripts/config --enable CONFIG_DEBUG_UART_8250
           ./scripts/config --set-val CONFIG_DEBUG_UART_PHYS 0x01c20000
@@ -79,68 +82,54 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage dtbs
+          cat arch/arm/boot/zImage arch/arm/boot/dts/dm6446-evm.dtb > ../zImage-dtb
 
-      - name: Pack zImage with UART0/UART1 Checkpoints and TI tichksum
+      - name: Pack zImage with UART0 Checkpoints, DTB and TI tichksum
         run: |
           cat << 'EOF' > stub.S
           .syntax unified
           .text
           .globl _start
           _start:
-              bl p01
               mrs r0, cpsr
               orr r0, r0, #0xc0
               msr cpsr_c, r0
-              bl p02
+
+              adr r1, msg_start
+              bl puts
+
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #0x0005
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+
+              adr r1, msg_jump
+              bl puts
+
               mov r0, #0
               ldr r1, =0x0607
               mov r2, #0
-              bl p03
-              bl p04
               b zimage_start
-          p01:
-              adr r4, s01
-              adr r5, s10
-              b send_both
-          p02:
-              adr r4, s02
-              adr r5, s20
-              b send_both
-          p03:
-              adr r4, s03
-              adr r5, s30
-              b send_both
-          p04:
-              adr r4, s04
-              adr r5, s40
-          send_both:
-              mov r6, lr
-              ldr r0, =0x01c20000
-              mov r1, r4
-              bl puts
-              ldr r0, =0x01c20400
-              mov r1, r5
-              bl puts
-              bx r6
+
           puts:
-              ldrb r2, [r1], #1
-              cmp r2, #0
+              ldr r3, =0x01c20000
+          1:  ldrb r4, [r1], #1
+              cmp r4, #0
               bxeq lr
-          1:  ldr r3, [r0, #0x14]
-              tst r3, #0x20
-              beq 1b
-              str r2, [r0]
-              b puts
-          s01: .asciz "\r\n[LOAD01-U0]\r\n"
-          s10: .asciz "\r\n[LOAD10-U1]\r\n"
-          s02: .asciz "[LOAD02-U0]\r\n"
-          s20: .asciz "[LOAD20-U1]\r\n"
-          s03: .asciz "[LOAD03-U0]\r\n"
-          s30: .asciz "[LOAD30-U1]\r\n"
-          s04: .asciz "[LOAD04-U0-JUMP]\r\n"
-          s40: .asciz "[LOAD40-U1-JUMP]\r\n"
+          2:  ldr r5, [r3, #0x14]
+              tst r5, #0x20
+              beq 2b
+              str r4, [r3]
+              b 1b
+
+          msg_start: .asciz "\r\n[STUB] UART0 ALIVE\r\n"
+          msg_jump:  .asciz "[STUB] CACHES OFF -> JUMPING TO ZIMAGE\r\n"
           .align 4
+          .ltorg
           zimage_start:
           EOF
           arm-linux-gnueabi-gcc -march=armv5te -nostdlib -c stub.S -o stub.o
@@ -154,10 +143,14 @@ jobs:
                   for _ in range(8):
                       c = (0xedb88320 ^ (c >> 1)) if (c & 1) else (c >> 1)
               return c & 0xffffffff
-          payload = open("stub.bin","rb").read() + open("linux-5.10.275/arch/arm/boot/zImage","rb").read()
+          payload = open("stub.bin", "rb").read() + open("zImage-dtb", "rb").read()
+          pad = (256 - (len(payload) % 256)) % 256
+          payload += b"\x00" * pad
           hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
           body = hdr + payload + b"\x23\x52\x43\x43"
-          open("kernel.image","wb").write(body + struct.pack("<I", ti_crc32(body)))
+          crc = struct.pack("<I", ti_crc32(body))
+          open("kernel.image", "wb").write(body + crc)
+          print(f"kernel.image size: {len(body) + 4} bytes (padded with {pad} bytes)")
           EOF
 
       - name: Upload kernel.image artifact
