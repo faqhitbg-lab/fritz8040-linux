@@ -83,7 +83,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
 
-      - name: Pack clean zImage with AVM EVA header and TI tichksum
+      - name: Pack clean zImage with 8-byte AVM EVA header and TI tichksum
         run: |
           python3 - << 'EOF'
           import struct
@@ -97,11 +97,11 @@ jobs:
           payload = open("linux-5.10.275/arch/arm/boot/zImage", "rb").read()
           pad = (256 - (len(payload) % 256)) % 256
           payload += b"\x00" * pad
-          hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
+          hdr = struct.pack("<II", 0xfeed1281, len(payload))
           body = hdr + payload + b"\x23\x52\x43\x43"
           crc = struct.pack("<I", ti_crc32(body))
           open("kernel.image", "wb").write(body + crc)
-          print(f"Clean kernel.image size: {len(body) + 4} bytes")
+          print(f"Clean 8-byte header kernel.image size: {len(body) + 4} bytes")
           EOF
 
       - name: Upload kernel.image artifact
