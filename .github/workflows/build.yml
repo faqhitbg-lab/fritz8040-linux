@@ -11,12 +11,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3
+            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 git
 
       - name: Build static BusyBox (ARM)
         run: |
-          wget -q https://busybox.net
-          tar -xf busybox-1.36.1.tar.bz2
+          git clone --depth 1 --branch 1_36_1 https://github.com busybox-1.36.1
           cd busybox-1.36.1
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
@@ -94,7 +93,6 @@ jobs:
           with open("linux-4.19.322/arch/arm/boot/zImage", "rb") as f:
               zimage = f.read()
 
-          # Append dm6446-evm.dtb if built (DM6444 is pin/peripheral compatible with DM6446)
           dtb_path = "linux-4.19.322/arch/arm/boot/dts/dm6446-evm.dtb"
           try:
               with open(dtb_path, "rb") as f:
