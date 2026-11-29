@@ -155,7 +155,7 @@ jobs:
                       c = (0xedb88320 ^ (c >> 1)) if (c & 1) else (c >> 1)
               return c & 0xffffffff
           payload = open("stub.bin","rb").read() + open("linux-5.10.275/arch/arm/boot/zImage","rb").read()
-          hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80700000, 0x80700000)
+          hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
           body = hdr + payload + b"\x23\x52\x43\x43"
           open("kernel.image","wb").write(body + struct.pack("<I", ti_crc32(body)))
           EOF
