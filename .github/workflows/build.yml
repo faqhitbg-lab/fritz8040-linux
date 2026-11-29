@@ -1,0 +1,127 @@
+name: Build Fritz Media 8040 Linux Image
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3
+
+      - name: Build static BusyBox (ARM)
+        run: |
+          wget -q https://busybox.net
+          tar -xf busybox-1.36.1.tar.bz2
+          cd busybox-1.36.1
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CONFIG_PREFIX=../rootfs install
+
+      - name: Create initramfs root filesystem
+        run: |
+          mkdir -p rootfs/{proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
+          cat << 'EOF' > rootfs/init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || mount -t tmpfs none /dev
+          mkdir -p /dev/pts
+          mount -t devpts devpts /dev/pts
+          hostname fritz8040
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up
+          telnetd -l /bin/sh
+          echo "=== Fritz!Media 8040 (DM6444) Linux Ready ==="
+          exec /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1
+          EOF
+          chmod +x rootfs/init
+          cd rootfs
+          find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
+
+      - name: Download and configure Linux Kernel for TI DM6444
+        run: |
+          wget -q https://kernel.org
+          tar -xf linux-4.19.322.tar.xz
+          cd linux-4.19.322
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          # Serial Console (UART0)
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          # Ethernet (TI EMAC + Infineon ADM7001 Generic PHY)
+          ./scripts/config --enable CONFIG_TI_DAVINCI_EMAC
+          ./scripts/config --enable CONFIG_PHYLIB
+          ./scripts/config --enable CONFIG_FIXED_PHY
+          # USB Host + Storage + Gamepads
+          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --enable CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_VFAT_FS
+          ./scripts/config --enable CONFIG_EXT4_FS
+          ./scripts/config --enable CONFIG_INPUT_JOYDEV
+          # Video Output (DM644x VPBE / Framebuffer)
+          ./scripts/config --enable CONFIG_FB
+          ./scripts/config --enable CONFIG_FB_DAVINCI
+          ./scripts/config --enable CONFIG_MEDIA_SUPPORT
+          ./scripts/config --enable CONFIG_MEDIA_PLATFORM_SUPPORT
+          ./scripts/config --enable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
+          # Audio (TI McASP + ALSA)
+          ./scripts/config --enable CONFIG_SOUND
+          ./scripts/config --enable CONFIG_SND
+          ./scripts/config --enable CONFIG_SND_SOC
+          ./scripts/config --enable CONFIG_SND_DAVINCI_SOC
+          ./scripts/config --enable CONFIG_SND_DAVINCI_SOC_MCASP
+          # Kernel Boot Command Line
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 mem=64M video=davincifb:vid0=720x576x16,2500K:osd0=720x576x16,1350K:osd1=720x576x4,450K"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
+
+      - name: Append DM6446/DM6444 DTB and Pack AVM EVA kernel.image
+        run: |
+          python3 - << 'EOF'
+          import struct, zlib
+
+          with open("linux-4.19.322/arch/arm/boot/zImage", "rb") as f:
+              zimage = f.read()
+
+          # Append dm6446-evm.dtb if built (DM6444 is pin/peripheral compatible with DM6446)
+          dtb_path = "linux-4.19.322/arch/arm/boot/dts/dm6446-evm.dtb"
+          try:
+              with open(dtb_path, "rb") as f:
+                  zimage += f.read()
+              print("Appended dm6446-evm.dtb successfully")
+          except FileNotFoundError:
+              print("No DTB appended, using board file")
+
+          magic = 0xfeed1281
+          size = len(zimage)
+          load_addr = 0x80008000
+          entry_addr = 0x80008000
+          header = struct.pack("<IIII", magic, size, load_addr, entry_addr)
+
+          payload = header + zimage
+          pad_len = (256 - (len(payload) % 256)) % 256
+          payload += b"\xff" * pad_len
+          crc = zlib.crc32(payload) & 0xffffffff
+          final_image = payload + struct.pack("<I", crc)
+
+          with open("kernel.image", "wb") as f:
+              f.write(final_image)
+          print(f"Created kernel.image: {len(final_image)} bytes, CRC32: 0x{crc:08x}")
+          EOF
+
+      - name: Upload kernel.image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-kernel-image
+          path: kernel.image
