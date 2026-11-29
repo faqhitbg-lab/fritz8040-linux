@@ -58,7 +58,10 @@ jobs:
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
           ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
           ./scripts/config --enable CONFIG_DEBUG_LL
-          ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DMx_UART0
+          ./scripts/config --enable CONFIG_DEBUG_UART_8250
+          ./scripts/config --set-val CONFIG_DEBUG_UART_PHYS 0x01c20000
+          ./scripts/config --set-val CONFIG_DEBUG_UART_VIRT 0xfec20000
+          ./scripts/config --set-val CONFIG_DEBUG_UART_8250_SHIFT 2
           ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
@@ -87,10 +90,10 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
 
-      - name: Pack AVM EVA Header with ARM MachID and Apply TI tichksum
+      - name: Verify Size, Pack AVM EVA Header with MachID and Apply TI tichksum
         run: |
           python3 - << 'EOF'
-          import struct
+          import struct, sys
 
           def ti_crc32(data):
               crc = 0xffffffff
@@ -103,13 +106,15 @@ jobs:
           with open("linux-5.10.275/arch/arm/boot/zImage", "rb") as f:
               zimage = f.read()
 
-          # 8-byte ARM machine ID shim for TI DaVinci DM644x EVM (mach-type 0x0607 = 1543):
-          # mov r0, #0        -> 0xe3a00000
-          # ldr r1, [pc, #0]  -> 0xe59f1000
-          # b +4              -> 0xea000000
-          # .word 0x00000607  -> 0x00000607
+          # 8-byte ARM machine ID shim for TI DaVinci DM644x EVM (0x0607 = 1543):
           mach_shim = struct.pack("<IIII", 0xe3a00000, 0xe59f1000, 0xea000000, 0x00000607)
           payload = mach_shim + zimage
+
+          # Safety check: must fit below EVA firstfreeaddress (0x806DA820 - 0x80008000 = ~7.1 MB)
+          max_safe_size = 0x806DA820 - 0x80008000 - 0x10000
+          if len(payload) >= max_safe_size:
+              print(f"ERROR: Payload too large ({len(payload)} bytes >= {max_safe_size}), would overwrite EVA RAM!")
+              sys.exit(1)
 
           magic = 0xfeed1281
           size = len(payload)
@@ -123,7 +128,7 @@ jobs:
 
           with open("kernel.image", "wb") as f:
               f.write(final_image)
-          print(f"Created kernel.image: {len(final_image)} bytes, TI CRC32: 0x{crc:08x}")
+          print(f"VERIFIED OK: kernel.image = {len(final_image)} bytes (safe under 0x806DA820), TI CRC32 = 0x{crc:08x}")
           EOF
 
       - name: Upload kernel.image artifact
