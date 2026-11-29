@@ -13,14 +13,6 @@ jobs:
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
             libncurses-dev gcc-arm-linux-gnueabi u-boot-tools cpio wget python3 git
 
-      - name: Build Freetz-NG tichksum tool
-        run: |
-          FREETZ_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
-          git clone --depth 1 --filter=blob:none --sparse "$FREETZ_URL" freetz
-          cd freetz
-          git sparse-checkout set tools/make/tichksum
-          gcc -O2 tools/make/tichksum/src/tichksum.c -o ../tichksum
-
       - name: Build static BusyBox (ARM)
         run: |
           BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
@@ -65,7 +57,6 @@ jobs:
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
           ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
-          # Early serial console on TI DaVinci UART0 (0x01c20000)
           ./scripts/config --enable CONFIG_DEBUG_LL
           ./scripts/config --enable CONFIG_DEBUG_UART_8250
           ./scripts/config --set-val CONFIG_DEBUG_UART_PHYS 0x01c20000
@@ -74,43 +65,55 @@ jobs:
           ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
-          # USB Host + Storage (safe to keep enabled)
           ./scripts/config --enable CONFIG_USB
           ./scripts/config --enable CONFIG_USB_MUSB_HDRC
           ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
           ./scripts/config --enable CONFIG_USB_STORAGE
           ./scripts/config --enable CONFIG_VFAT_FS
           ./scripts/config --enable CONFIG_EXT4_FS
-          # Disable board-specific EVM peripherals that can hang DM6444 during boot
           ./scripts/config --disable CONFIG_TI_DAVINCI_EMAC
           ./scripts/config --disable CONFIG_FB_DAVINCI
           ./scripts/config --disable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
           ./scripts/config --disable CONFIG_SND_DAVINCI_SOC
           ./scripts/config --disable CONFIG_I2C_DAVINCI
-          # Force console on ttyS0 at 38400 baud
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
 
-      - name: Pack zImage with AVM EVA Header and Official Freetz-NG tichksum
+      - name: Pack zImage with AVM EVA Header and TI tichksum
         run: |
           python3 - << 'EOF'
           import struct
+
+          def ti_crc32(data):
+              crc = 0xffffffff
+              for b in data:
+                  crc ^= b
+                  for _ in range(8):
+                      crc = (0xedb88320 ^ (crc >> 1)) if (crc & 1) else (crc >> 1)
+              return crc & 0xffffffff
+
           with open("linux-5.10.275/arch/arm/boot/zImage", "rb") as f:
               zimage = f.read()
+
           mach_shim = struct.pack("<IIII", 0xe3a00000, 0xe59f1000, 0xea000000, 0x00000607)
           payload = mach_shim + zimage
+
           magic = 0xfeed1281
           size = len(payload)
           load_addr = 0x80008000
           entry_addr = 0x80008000
           header = struct.pack("<IIII", magic, size, load_addr, entry_addr)
+
+          body = header + payload + b"\x23\x52\x43\x43"
+          crc = ti_crc32(body)
+          final_image = body + struct.pack("<I", crc)
+
           with open("kernel.image", "wb") as f:
-              f.write(header + payload)
+              f.write(final_image)
+          print(f"Created kernel.image: {len(final_image)} bytes, TI CRC32: 0x{crc:08x}")
           EOF
-          ./tichksum kernel.image
-          ls -lh kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
