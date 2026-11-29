@@ -56,6 +56,11 @@ jobs:
           ./scripts/config --disable CONFIG_MODULES
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          ./scripts/config --enable CONFIG_ARM_APPENDED_DTB
+          ./scripts/config --enable CONFIG_ARM_ATAG_DTB_COMPAT
+          ./scripts/config --enable CONFIG_DEBUG_LL
+          ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DMx_UART0
+          ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
           ./scripts/config --enable CONFIG_TI_DAVINCI_EMAC
@@ -78,10 +83,10 @@ jobs:
           ./scripts/config --enable CONFIG_SND_SOC
           ./scripts/config --enable CONFIG_SND_DAVINCI_SOC
           ./scripts/config --enable CONFIG_SND_DAVINCI_SOC_MCASP
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 mem=64M video=davincifb:vid0=720x576x16,2500K:osd0=720x576x16,1350K:osd1=720x576x4,450K"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M video=davincifb:vid0=720x576x16,2500K:osd0=720x576x16,1350K:osd1=720x576x4,450K"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage dtbs
 
       - name: Append DTB, Pack AVM EVA Header and Apply TI tichksum
         run: |
@@ -100,12 +105,9 @@ jobs:
               zimage = f.read()
 
           dtb_path = "linux-5.10.275/arch/arm/boot/dts/dm6446-evm.dtb"
-          try:
-              with open(dtb_path, "rb") as f:
-                  zimage += f.read()
-              print("Appended dm6446-evm.dtb successfully")
-          except FileNotFoundError:
-              print("No DTB appended, using board file")
+          with open(dtb_path, "rb") as f:
+              zimage += f.read()
+          print("Appended dm6446-evm.dtb successfully")
 
           magic = 0xfeed1281
           size = len(zimage)
