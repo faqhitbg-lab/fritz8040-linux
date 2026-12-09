@@ -13,17 +13,16 @@ jobs:
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
             libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git
 
-            - name: Build static BusyBox (ARM)
-          run: |
+      - name: Build static BusyBox (ARM)
+        run: |
           BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
           git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
           cd busybox-src
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CONFIG_PREFIX=../rootfs install
-
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" CONFIG_PREFIX=../rootfs install
 
       - name: Create initramfs root filesystem
         run: |
@@ -79,43 +78,36 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc) zImage
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Build ARM Boot Stub + Pack with AVM EVA Header & TI tichksum
+      - name: Build ARM Boot Stub and Pack with AVM EVA Header
         run: |
           cat << 'EOF' > stub.S
           .text
           .global _start
           _start:
-              /* 1. Disable IRQ/FIQ and enter SVC mode */
               msr     cpsr_c, #0xd3
-
-              /* 2. Invalidate I+D caches and TLB (keep caches enabled for fast decompression) */
               mov     r0, #0
               mcr     p15, 0, r0, c7, c7, 0
               mcr     p15, 0, r0, c8, c7, 0
 
-              /* 3. Ensure DaVinci UART0 (0x01c20000) is out of reset & print '[BOOT]' */
               ldr     r4, =0x01c20000
-              ldr     r5, =0x00006001         /* UTRST | URRST | FREE bits in PWREMU_MGMT */
+              ldr     r5, =0x00006001
               str     r5, [r4, #0x30]
 
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
               beq     2f
-          3:  ldr     r3, [r4, #0x14]         /* LSR at offset 0x14 */
-              tst     r3, #0x20               /* THRE bit */
+          3:  ldr     r3, [r4, #0x14]
+              tst     r3, #0x20
               beq     3b
-              str     r2, [r4, #0x00]         /* THR at offset 0x00 */
+              str     r2, [r4, #0x00]
               b       1b
 
-          2:  /* 4. Set Linux ARM boot registers: r0=0, r1=901 (MACH_TYPE_DAVINCI_EVM), r2=0 */
-              mov     r0, #0
+          2:  mov     r0, #0
               ldr     r1, =901
               mov     r2, #0
-
-              /* 5. Jump directly to appended zImage right after stub (aligned to 64 bytes) */
               b       zimage_start
 
           msg:
@@ -140,11 +132,9 @@ jobs:
               return c & 0xffffffff
 
           payload = open("payload.bin", "rb").read()
-          # AVM EVA 16-byte header: magic=0xfeed1281, size, load_addr=0x80008000, entry_point=0x80008000
           eva_hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
           body = eva_hdr + payload
 
-          # Pad to 256-byte boundary before TI tichksum
           pad = (256 - (len(body) % 256)) % 256
           body += b"\x00" * pad + b"\x23\x52\x43\x43"
           crc = struct.pack("<I", ti_crc32(body))
