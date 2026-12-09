@@ -1,4 +1,4 @@
-name: Fast UART Test Fritz 8040
+name: Fast UART0 Test Fritz 8040
 
 on:
   workflow_dispatch:
@@ -12,13 +12,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabi python3
 
-      - name: Build Bare-Metal UART Detector
+      - name: Build Bare-Metal UART0 Test
         run: |
           cat << 'EOF' > test.S
+          .arm
           .text
           .global _start
           _start:
               msr     cpsr_c, #0xd3
+
               mrc     p15, 0, r0, c1, c0, 0
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
@@ -27,38 +29,31 @@ jobs:
               mcr     p15, 0, r0, c8, c7, 0
 
               ldr     r4, =0x01c20000
-              ldr     r5, =0x01c20400
-              ldr     r7, =0x01c20800
+
+              /* Clear DLAB bit (bit 7) in LCR (0x0C) so offset 0x00 is THR */
+              ldr     r3, [r4, #0x0c]
+              bic     r3, r3, #0x80
+              str     r3, [r4, #0x0c]
+
+              /* Enable UART0 TX/RX free-running in PWREMU_MGMT (0x30) */
+              ldr     r3, =0x00006001
+              str     r3, [r4, #0x30]
 
           loop:
-              mov     r2, #'['
-              bl      send_all
-              mov     r2, #'U'
-              bl      send_all
+              adr     r6, msg
+          1:  ldrb    r2, [r6], #1
+              cmp     r2, #0
+              beq     loop
 
-              mov     r2, #'0'
-              strb    r2, [r4]
-              mov     r2, #'1'
-              strb    r2, [r5]
-              mov     r2, #'2'
-              strb    r2, [r7]
-              bl      delay
+              str     r2, [r4, #0x00]
 
-              mov     r2, #']'
-              bl      send_all
-              mov     r2, #' '
-              bl      send_all
-              b       loop
-
-          send_all:
-              strb    r2, [r4]
-              strb    r2, [r5]
-              strb    r2, [r7]
-          delay:
               mov     r3, #0x10000
-          1:  subs    r3, r3, #1
-              bne     1b
-              bx      lr
+          2:  subs    r3, r3, #1
+              bne     2b
+              b       1b
+
+          msg:
+              .asciz  "HELLO_8040!\r\n"
           EOF
 
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
