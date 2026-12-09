@@ -12,13 +12,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabi python3
 
-      - name: Build 64-byte Bare-Metal UART Test
+      - name: Build 64-byte Bare-Metal UART Test (MMU OFF)
         run: |
           cat << 'EOF' > test.S
           .text
           .global _start
           _start:
               msr     cpsr_c, #0xd3
+
+              /* Disable MMU and D-Cache on ARM926EJ-S so 0x01c20000 physical address works */
+              mrc     p15, 0, r0, c1, c0, 0
+              bic     r0, r0, #0x0005
+              mcr     p15, 0, r0, c1, c0, 0
+              mov     r0, #0
+              mcr     p15, 0, r0, c7, c7, 0
+              mcr     p15, 0, r0, c8, c7, 0
+
               ldr     r4, =0x01c20000
           loop:
               adr     r6, msg
