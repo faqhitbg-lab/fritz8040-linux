@@ -111,7 +111,7 @@ jobs:
               b       zimage_start
 
           msg:
-              .asciz  "\r\n[STUB-OK]\r\n"
+              .asciz  "\r\n[STUB-OK-901]\r\n"
               .balign 64
           zimage_start:
           EOF
@@ -132,17 +132,22 @@ jobs:
               return c & 0xffffffff
 
           payload = open("payload.bin", "rb").read()
+
+          # 1. Exact 16-byte AVM EVA header: magic=0xfeed1281, payload_size, load_addr=0x80008000, entry=0x80008000
           eva_hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
-          body = eva_hdr + payload
 
-          pad = (256 - (len(body) % 256)) % 256
-          body += b"\x00" * pad + b"\x23\x52\x43\x43"
+          # 2. Append TI tichksum ("#RCC" + CRC32) IMMEDIATELY after payload (NO zero padding before #RCC!)
+          body = eva_hdr + payload + b"\x23\x52\x43\x43"
           crc = struct.pack("<I", ti_crc32(body))
+          final_img = body + crc
 
-          open("kernel.image", "wb").write(body + crc)
-          print(f"AVM EVA kernel.image size: {len(body) + 4} bytes")
+          # 3. Pad final image to 256-byte boundary AFTER tichksum (as required by EVA flash writer)
+          pad = (256 - (len(final_img) % 256)) % 256
+          final_img += b"\x00" * pad
+
+          open("kernel.image", "wb").write(final_img)
+          print(f"AVM EVA kernel.image size: {len(final_img)} bytes")
           EOF
-
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
