@@ -1,4 +1,4 @@
-name: Inspect Freetz-NG EVA Format
+name: Inspect lzma2eva and image2inmemory
 
 on:
   workflow_dispatch:
@@ -7,11 +7,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone Freetz-NG and print tichksum.c + EVA image scripts
+      - name: Print lzma2eva.c, bzimage2eva.c and image2inmemory
         run: |
           F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
           git clone --depth 1 "$F_URL" freetz-ng
-          echo "=== TICHKSUM.C ==="
-          cat freetz-ng/make/host-tools/tichksum-host/src/*.c
-          echo "=== EVA / INMEMORY SCRIPTS ==="
-          find freetz-ng -iname "*inmemory*" -o -iname "*image2ram*" -o -iname "*eva*" | head -n 30
+          echo "=== LZMA2EVA.C ==="
+          cat freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c
+          echo "=== BZIMAGE2EVA.C ==="
+          cat freetz-ng/make/host-tools/lzma2eva-host/src/bzimage2eva.c
+          echo "=== IMAGE2INMEMORY ==="
+          cat freetz-ng/tools/image2inmemory
