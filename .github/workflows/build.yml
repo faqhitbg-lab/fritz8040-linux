@@ -1,4 +1,4 @@
-name: Fast UART0 Test Fritz 8040
+ name: Build Fritz 8040 with Freetz-NG Tools
 
 on:
   workflow_dispatch:
@@ -7,12 +7,23 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install ARM compiler
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi python3
+          sudo apt-get install -y build-essential gcc g++ make gcc-arm-linux-gnueabi git zlib1g-dev
 
-      - name: Build Bare-Metal UART0 Test
+      - name: Download and compile Freetz-NG host tools (tichksum & add_header)
+        run: |
+          F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
+          git clone --depth 1 "$F_URL" freetz-ng
+          cd freetz-ng/tools
+          gcc -O2 tichksum.c -o ../../tichksum
+          gcc -O2 add_header.c -o ../../add_header || true
+          ls -la ../../tichksum ../../add_header || true
+          ../../tichksum --help || true
+          ../../add_header --help || true
+
+      - name: Build Bare-Metal UART0 Test and Pack with Freetz-NG
         run: |
           cat << 'EOF' > test.S
           .arm
@@ -20,7 +31,6 @@ jobs:
           .global _start
           _start:
               msr     cpsr_c, #0xd3
-
               mrc     p15, 0, r0, c1, c0, 0
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
@@ -29,13 +39,9 @@ jobs:
               mcr     p15, 0, r0, c8, c7, 0
 
               ldr     r4, =0x01c20000
-
-              /* Clear DLAB bit (bit 7) in LCR (0x0C) so offset 0x00 is THR */
               ldr     r3, [r4, #0x0c]
               bic     r3, r3, #0x80
               str     r3, [r4, #0x0c]
-
-              /* Enable UART0 TX/RX free-running in PWREMU_MGMT (0x30) */
               ldr     r3, =0x00006001
               str     r3, [r4, #0x30]
 
@@ -44,9 +50,7 @@ jobs:
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
               beq     loop
-
               str     r2, [r4, #0x00]
-
               mov     r3, #0x10000
           2:  subs    r3, r3, #1
               bne     2b
@@ -59,31 +63,20 @@ jobs:
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
           arm-linux-gnueabi-objcopy -O binary test.o payload.bin
 
-          python3 - << 'EOF'
-          import struct
+          # Pack with official Freetz-NG tools
+          if [ -x ./add_header ]; then
+            ./add_header -i payload.bin -o kernel.image -l 0x80008000 -e 0x80008000 || \
+            ./add_header payload.bin kernel.image 0x80008000 0x80008000
+          else
+            python3 -c 'import struct; p=open("payload.bin","rb").read(); open("kernel.image","wb").write(struct.pack("<IIII",0xfeed1281,len(p),0x80008000,0x80008000)+p)'
+          fi
 
-          def ti_crc32(d):
-              c = 0xffffffff
-              for b in d:
-                  c ^= b
-                  for _ in range(8):
-                      c = (0xedb88320 ^ (c >> 1)) if (c & 1) else (c >> 1)
-              return c & 0xffffffff
-
-          payload = open("payload.bin", "rb").read()
-          eva_hdr = struct.pack("<IIII", 0xfeed1281, len(payload), 0x80008000, 0x80008000)
-          body = eva_hdr + payload + b"\x23\x52\x43\x43"
-          crc = struct.pack("<I", ti_crc32(body))
-          final_img = body + crc
-          pad = (256 - (len(final_img) % 256)) % 256
-          final_img += b"\x00" * pad
-
-          open("kernel.image", "wb").write(final_img)
-          print(f"Tiny test kernel.image size: {len(final_img)} bytes")
-          EOF
+          ./tichksum kernel.image
+          ls -la kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-uart-test
+          name: fritz8040-freetz-test
           path: kernel.image
+          
