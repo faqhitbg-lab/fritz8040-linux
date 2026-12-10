@@ -1,4 +1,4 @@
-name: High RAM Load Test Fritz 8040
+name: Exact 16-byte Header UART0 Test Fritz 8040
 
 on:
   workflow_dispatch:
@@ -7,18 +7,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies
+      - name: Install ARM compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git
+          sudo apt-get install -y gcc-arm-linux-gnueabi python3
 
-      - name: Compile Freetz-NG tichksum-host
-        run: |
-          F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
-          git clone --depth 1 "$F_URL" freetz-ng
-          gcc -O2 freetz-ng/make/host-tools/tichksum-host/src/*.c -o ./tichksum
-
-      - name: Build UART0 Test at 0x80800000
+      - name: Build 64-byte UART0 Test with Exact 16-byte EVA Header
         run: |
           cat << 'EOF' > test.S
           .arm
@@ -27,6 +21,7 @@ jobs:
           _start:
               msr     cpsr_c, #0xd3
 
+              /* Disable MMU and D-Cache on ARM926EJ-S */
               mrc     p15, 0, r0, c1, c0, 0
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
@@ -58,26 +53,29 @@ jobs:
           python3 - << 'EOF'
           import struct
 
-          p = open("payload.bin", "rb").read()
-          while len(p) % 4 != 0:
-              p += b"\x00"
+          def ti_crc32(d):
+              c = 0xffffffff
+              for b in d:
+                  c ^= b
+                  for _ in range(8):
+                      c = (0xedb88320 ^ (c >> 1)) if (c & 1) else (c >> 1)
+              return c & 0xffffffff
 
-          words = struct.unpack(f"<{len(p)//4}I", p)
-          blk_csum = (~sum(words)) & 0xffffffff
+          payload = open("payload.bin", "rb").read()
+          pad = (256 - (len(payload) % 256)) % 256
+          payload_padded = payload + (b"\x00" * pad)
 
-          # Load and run at 0x80800000 (safely above EVA's firstfreeaddress 0x806DA820)
-          img = struct.pack("<I", 0xfeed1281)
-          img += struct.pack("<III", blk_csum, len(p), 0x80800000) + p
-          img += struct.pack("<III", 0, 0, 0x80800000)
+          # Exact 16-byte header from your working setup: magic, size, load_addr, entry_point
+          eva_hdr = struct.pack("<IIII", 0xfeed1281, len(payload_padded), 0x80008000, 0x80008000)
+          body = eva_hdr + payload_padded + b"\x23\x52\x43\x43"
+          crc = struct.pack("<I", ti_crc32(body))
 
-          open("kernel.image", "wb").write(img)
+          open("kernel.image", "wb").write(body + crc)
+          print(f"kernel.image size: {len(body) + 4} bytes")
           EOF
-
-          ./tichksum kernel.image
-          ls -la kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-highram-test
+          name: fritz8040-exact-test
           path: kernel.image
