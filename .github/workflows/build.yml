@@ -35,7 +35,7 @@ jobs:
               mcr     p15, 0, r0, c7, c7, 0
               mcr     p15, 0, r0, c8, c7, 0
 
-              /* Use UART0 (0x01c20000) directly with EVA's existing 38400 baud setup */
+              /* Use 32-bit word access (ldr/str) for DaVinci DM6444 UART0 (0x01c20000) */
               ldr     r4, =0x01c20000
 
           loop:
@@ -44,10 +44,10 @@ jobs:
               cmp     r2, #0
               beq     loop
 
-          2:  ldrb    r3, [r4, #0x14]
+          2:  ldr     r3, [r4, #0x14]
               tst     r3, #0x20
               beq     2b
-              strb    r2, [r4, #0x00]
+              str     r2, [r4, #0x00]
               b       1b
 
           msg:
@@ -57,9 +57,31 @@ jobs:
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
           arm-linux-gnueabi-objcopy -O binary test.o payload.bin
 
-          python3 -c 'import struct; p=open("payload.bin","rb").read(); open("kernel.image","wb").write(struct.pack("<I",0xfeed1281)+struct.pack("<III",0,len(p),0x80008000)+p+struct.pack("<III",0,0,0x80008000))'
+          python3 - << 'EOF'
+          import struct
+
+          p = open("payload.bin", "rb").read()
+          # Pad payload to 4-byte boundary
+          while len(p) % 4 != 0:
+              p += b"\x00"
+
+          # Calculate AVM ar7_bin_rec block checksum (~sum of 32-bit words)
+          words = struct.unpack(f"<{len(p)//4}I", p)
+          blk_csum = (~sum(words)) & 0xffffffff
+
+          # Build valid 0xfeed1281 record chain + terminating record + 16-byte buffer before tichksum
+          img = struct.pack("<I", 0xfeed1281)
+          img += struct.pack("<III", blk_csum, len(p), 0x80008000) + p
+          img += struct.pack("<III", 0, 0, 0x80008000)
+          img += b"\x00" * 16
+
+          open("kernel.image", "wb").write(img)
+          print("Size before tichksum:", len(img))
+          EOF
+
           ./tichksum kernel.image
           ls -la kernel.image
+          xxd kernel.image | tail -n 10
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
