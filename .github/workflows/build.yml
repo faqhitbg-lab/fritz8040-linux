@@ -61,9 +61,8 @@ jobs:
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
           arm-linux-gnueabi-objcopy -O binary test.o payload.bin
 
-          python3 -c 'import struct; p=open("payload.bin","rb").read(); open("kernel.image","wb").write(struct.pack("<IIII",0xfeed1281,len(p),0x80008000,0x80008000)+p)'
+          python3 -c 'import struct; p=open("payload.bin","rb").read(); open("kernel.image","wb").write(struct.pack("<I",0xfeed1281)+struct.pack("<III",0,len(p),0x80008000)+p+struct.pack("<III",0,0,0x80008000))'
           ./tichksum kernel.image
-          ls -la kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
