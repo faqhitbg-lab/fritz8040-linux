@@ -1,4 +1,4 @@
-name: Build Fritz 8040 with Freetz-NG Tools
+name: Pure Jump Test Fritz 8040
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc g++ make gcc-arm-linux-gnueabi git zlib1g-dev
+          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git
 
       - name: Compile Freetz-NG tichksum-host
         run: |
@@ -18,7 +18,7 @@ jobs:
           git clone --depth 1 "$F_URL" freetz-ng
           gcc -O2 freetz-ng/make/host-tools/tichksum-host/src/*.c -o ./tichksum
 
-      - name: Build Bare-Metal UART0 Test and Pack with Freetz-NG
+      - name: Build 4-byte Infinite Loop Test
         run: |
           cat << 'EOF' > test.S
           .arm
@@ -26,32 +26,8 @@ jobs:
           .global _start
           _start:
               msr     cpsr_c, #0xd3
-
-              /* Disable MMU and D-Cache on ARM926EJ-S */
-              mrc     p15, 0, r0, c1, c0, 0
-              bic     r0, r0, #0x0005
-              mcr     p15, 0, r0, c1, c0, 0
-              mov     r0, #0
-              mcr     p15, 0, r0, c7, c7, 0
-              mcr     p15, 0, r0, c8, c7, 0
-
-              /* Use 32-bit word access (ldr/str) for DaVinci DM6444 UART0 (0x01c20000) */
-              ldr     r4, =0x01c20000
-
           loop:
-              adr     r6, msg
-          1:  ldrb    r2, [r6], #1
-              cmp     r2, #0
-              beq     loop
-
-          2:  ldr     r3, [r4, #0x14]
-              tst     r3, #0x20
-              beq     2b
-              str     r2, [r4, #0x00]
-              b       1b
-
-          msg:
-              .asciz  "\r\nHELLO_8040_OK!\r\n"
+              b       loop
           EOF
 
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
@@ -61,30 +37,25 @@ jobs:
           import struct
 
           p = open("payload.bin", "rb").read()
-          # Pad payload to 4-byte boundary
           while len(p) % 4 != 0:
               p += b"\x00"
 
-          # Calculate AVM ar7_bin_rec block checksum (~sum of 32-bit words)
           words = struct.unpack(f"<{len(p)//4}I", p)
           blk_csum = (~sum(words)) & 0xffffffff
 
-          # Build valid 0xfeed1281 record chain + terminating record + 16-byte buffer before tichksum
           img = struct.pack("<I", 0xfeed1281)
           img += struct.pack("<III", blk_csum, len(p), 0x80008000) + p
           img += struct.pack("<III", 0, 0, 0x80008000)
           img += b"\x00" * 16
 
           open("kernel.image", "wb").write(img)
-          print("Size before tichksum:", len(img))
           EOF
 
           ./tichksum kernel.image
           ls -la kernel.image
-          xxd kernel.image | tail -n 10
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-freetz-test
+          name: fritz8040-jump-test
           path: kernel.image
