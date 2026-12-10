@@ -1,4 +1,4 @@
-name: Build Fritz 8040 with Exact AVM LZMA (lc=1,lp=2,pb=2)
+name: Build Full Linux 5.10 for Fritz Media 8040
 
 on:
   workflow_dispatch:
@@ -10,7 +10,8 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git zlib1g-dev xz-utils
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git zlib1g-dev xz-utils
 
       - name: Compile Freetz-NG lzma2eva
         run: |
@@ -18,53 +19,132 @@ jobs:
           git clone --depth 1 "$F_URL" freetz-ng
           gcc -O2 freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c -lz -o ./lzma2eva
 
-      - name: Build Bare-Metal UART0 Test with Exact AVM LZMA Parameters
+      - name: Build static BusyBox (ARM)
         run: |
-          cat << 'EOF' > test.S
+          BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
+          git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
+          cd busybox-src
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" CONFIG_PREFIX=../rootfs install
+
+      - name: Create initramfs root filesystem
+        run: |
+          mkdir -p rootfs/{proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
+          cat << 'EOF' > rootfs/init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || mount -t tmpfs none /dev
+          mkdir -p /dev/pts
+          mount -t devpts devpts /dev/pts
+          hostname fritz8040
+          ifconfig lo 127.0.0.1 up
+          echo "=========================================="
+          echo "=== Fritz!Media 8040 (DM6444) SHELL OK ==="
+          echo "=========================================="
+          exec /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1
+          EOF
+          chmod +x rootfs/init
+          cd rootfs
+          find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
+
+      - name: Build Linux 5.10.275 for TI DM6444
+        run: |
+          K_URL=$(printf "%s://%s/pub/linux/kernel/v5.x/linux-5.10.275.tar.xz" "https" "cdn.kernel.org")
+          wget -O linux.tar.xz "$K_URL"
+          tar -xf linux.tar.xz
+          cd linux-5.10.275
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+          sed -i 's/=m/=n/g' .config
+          ./scripts/config --disable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
+          ./scripts/config --disable CONFIG_OF
+          ./scripts/config --disable CONFIG_ARM_APPENDED_DTB
+          ./scripts/config --enable CONFIG_DEBUG_LL
+          ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DM644X_UART0
+          ./scripts/config --enable CONFIG_EARLY_PRINTK
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --enable CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_VFAT_FS
+          ./scripts/config --enable CONFIG_EXT4_FS
+          ./scripts/config --disable CONFIG_TI_DAVINCI_EMAC
+          ./scripts/config --disable CONFIG_FB_DAVINCI
+          ./scripts/config --disable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
+          ./scripts/config --disable CONFIG_SND_DAVINCI_SOC
+          ./scripts/config --disable CONFIG_I2C_DAVINCI
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) Image
+
+      - name: Build ARM Boot Stub and Pack with Official lzma2eva
+        run: |
+          cat << 'EOF' > stub.S
           .arm
           .text
           .global _start
           _start:
               msr     cpsr_c, #0xd3
 
-              /* Disable MMU and D-Cache on ARM926EJ-S */
-              mrc     p15, 0, r0, c1, c0, 0
-              bic     r0, r0, #0x0005
-              mcr     p15, 0, r0, c1, c0, 0
+              /* Clean D-Cache, Invalidate I-Cache, Disable MMU & Caches */
               mov     r0, #0
+              mcr     p15, 0, r0, c7, c10, 4
               mcr     p15, 0, r0, c7, c7, 0
               mcr     p15, 0, r0, c8, c7, 0
+              mrc     p15, 0, r0, c1, c0, 0
+              bic     r0, r0, #0x1000
+              bic     r0, r0, #0x0005
+              mcr     p15, 0, r0, c1, c0, 0
 
+              /* Disable UART0 Auto Flow Control (MCR = 0) so CTS pin does not block TX */
               ldr     r4, =0x01c20000
+              mov     r3, #0
+              str     r3, [r4, #0x10]
 
-          loop:
+              /* Print [BOOT-5.10] on UART0 */
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
-              beq     loop
-
-          2:  ldr     r3, [r4, #0x14]
+              beq     2f
+          3:  ldr     r3, [r4, #0x14]
               tst     r3, #0x20
-              beq     2b
+              beq     3b
               str     r2, [r4, #0x00]
               b       1b
 
+          2:  /* Set r0=0, r1=901 (MACH_TYPE_DAVINCI_EVM), r2=0 and jump to uncompressed Image */
+              mov     r0, #0
+              ldr     r1, =901
+              mov     r2, #0
+              b       kernel_start
+
           msg:
-              .asciz  "\r\nHELLO_8040_AVM_LZMA_OK!\r\n"
+              .asciz  "\r\n[BOOT-5.10]\r\n"
+              .balign 64
+          kernel_start:
           EOF
 
-          arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
-          arm-linux-gnueabi-objcopy -O binary test.o payload.bin
+          arm-linux-gnueabi-gcc -nostdlib -c stub.S -o stub.o
+          arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
+          cat stub.bin linux-5.10.275/arch/arm/boot/Image > payload.bin
 
-          # Exact AVM EVA LZMA parameters from 2008 Freetz patch: -lc1 -lp2 -pb2
+          # Compress full uncompressed Image with AVM EVA LZMA parameters (-lc1 -lp2 -pb2)
           lzma --format=alone --lzma1=lc=1,lp=2,pb=2,dict=64KiB -z -c payload.bin > payload.lzma
           ./lzma2eva 0x80008000 0x80008000 payload.lzma kernel.raw
           dd if=kernel.raw of=kernel.image bs=256 conv=sync
-          ls -la kernel.image
+          ls -lh kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-avm-lzma-test
+          name: fritz8040-linux-5.10
           path: kernel.image
-
