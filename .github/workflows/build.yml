@@ -1,4 +1,4 @@
- name: Build Fritz 8040 with Freetz-NG Tools
+name: Build Fritz 8040 with Freetz-NG Tools
 
 on:
   workflow_dispatch:
@@ -79,4 +79,3 @@ jobs:
         with:
           name: fritz8040-freetz-test
           path: kernel.image
-          
