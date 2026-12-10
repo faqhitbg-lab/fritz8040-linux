@@ -18,7 +18,7 @@ jobs:
           git clone --depth 1 "$F_URL" freetz-ng
           gcc -O2 freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c -lz -o ./lzma2eva
 
-      - name: Build Bare-Metal UART0 Test and Pack with lzma2eva
+      - name: Build Bare-Metal UART0 Wakeup Test and Pack with lzma2eva
         run: |
           cat << 'EOF' > test.S
           .arm
@@ -35,7 +35,10 @@ jobs:
               mcr     p15, 0, r0, c7, c7, 0
               mcr     p15, 0, r0, c8, c7, 0
 
+              /* Wake up DaVinci DM6444 UART0 (0x01c20000) via PWREMU_MGMT (0x30) */
               ldr     r4, =0x01c20000
+              ldr     r5, =0x0000e003
+              str     r5, [r4, #0x30]
 
           loop:
               adr     r6, msg
@@ -56,7 +59,6 @@ jobs:
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
           arm-linux-gnueabi-objcopy -O binary test.o payload.bin
 
-          # Compress with LZMA (format=alone) and pack with official Freetz lzma2eva
           lzma --format=alone -z -c payload.bin > payload.lzma
           ./lzma2eva 0x80008000 0x80008000 payload.lzma kernel.raw
           dd if=kernel.raw of=kernel.image bs=256 conv=sync
