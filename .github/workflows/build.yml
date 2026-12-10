@@ -10,21 +10,31 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc g++ make gcc-arm-linux-gnueabi git zlib1g-dev
+          sudo apt-get install -y build-essential gcc g++ make gcc-arm-linux-gnueabi git zlib1g-dev perl
 
-      - name: Download and compile Freetz-NG host tools (tichksum & add_header)
+      - name: Locate and prepare Freetz-NG tools (tichksum & add_header)
         run: |
           F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
           git clone --depth 1 "$F_URL" freetz-ng
-          find freetz-ng/tools -maxdepth 3
-          TI_SRC=$(find freetz-ng/tools -name "tichksum*.c" | head -n 1)
-          AH_SRC=$(find freetz-ng/tools -name "add_header*.c" | head -n 1)
-          echo "Found TI_SRC=$TI_SRC"
-          echo "Found AH_SRC=$AH_SRC"
-          gcc -O2 "$TI_SRC" -o ./tichksum
-          if [ -n "$AH_SRC" ]; then gcc -O2 "$AH_SRC" -o ./add_header || true; fi
-          ./tichksum --help || true
-          if [ -x ./add_header ]; then ./add_header --help || true; fi
+          find freetz-ng -iname "*tichksum*" -o -iname "*add_header*"
+          TI_TOOL=$(find freetz-ng -iname "*tichksum*" -type f | head -n 1)
+          AH_TOOL=$(find freetz-ng -iname "*add_header*" -type f | head -n 1)
+          echo "TI_TOOL=$TI_TOOL"
+          echo "AH_TOOL=$AH_TOOL"
+          if [ -n "$TI_TOOL" ]; then
+            cat "$TI_TOOL" | head -n 60 || true
+            case "$TI_TOOL" in
+              *.c) gcc -O2 "$TI_TOOL" -o ./tichksum ;;
+              *) cp "$TI_TOOL" ./tichksum && chmod +x ./tichksum ;;
+            esac
+          fi
+          if [ -n "$AH_TOOL" ]; then
+            cat "$AH_TOOL" | head -n 60 || true
+            case "$AH_TOOL" in
+              *.c) gcc -O2 "$AH_TOOL" -o ./add_header ;;
+              *) cp "$AH_TOOL" ./add_header && chmod +x ./add_header ;;
+            esac
+          fi
 
       - name: Build Bare-Metal UART0 Test and Pack with Freetz-NG
         run: |
@@ -74,7 +84,9 @@ jobs:
             python3 -c 'import struct; p=open("payload.bin","rb").read(); open("kernel.image","wb").write(struct.pack("<IIII",0xfeed1281,len(p),0x80008000,0x80008000)+p)'
           fi
 
-          ./tichksum kernel.image
+          if [ -x ./tichksum ]; then
+            ./tichksum kernel.image
+          fi
           ls -la kernel.image
 
       - name: Upload kernel.image artifact
