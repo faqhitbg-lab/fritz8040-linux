@@ -1,4 +1,4 @@
-name: Inspect lzma2eva and image2inmemory
+name: Build Fritz 8040 with Official Freetz lzma2eva
 
 on:
   workflow_dispatch:
@@ -7,13 +7,63 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Print lzma2eva.c, bzimage2eva.c and image2inmemory
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git zlib1g-dev xz-utils
+
+      - name: Compile Freetz-NG lzma2eva
         run: |
           F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
           git clone --depth 1 "$F_URL" freetz-ng
-          echo "=== LZMA2EVA.C ==="
-          cat freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c
-          echo "=== BZIMAGE2EVA.C ==="
-          cat freetz-ng/make/host-tools/lzma2eva-host/src/bzimage2eva.c
-          echo "=== IMAGE2INMEMORY ==="
-          cat freetz-ng/tools/image2inmemory
+          gcc -O2 freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c -lz -o ./lzma2eva
+
+      - name: Build Bare-Metal UART0 Test and Pack with lzma2eva
+        run: |
+          cat << 'EOF' > test.S
+          .arm
+          .text
+          .global _start
+          _start:
+              msr     cpsr_c, #0xd3
+
+              /* Disable MMU and D-Cache on ARM926EJ-S */
+              mrc     p15, 0, r0, c1, c0, 0
+              bic     r0, r0, #0x0005
+              mcr     p15, 0, r0, c1, c0, 0
+              mov     r0, #0
+              mcr     p15, 0, r0, c7, c7, 0
+              mcr     p15, 0, r0, c8, c7, 0
+
+              ldr     r4, =0x01c20000
+
+          loop:
+              adr     r6, msg
+          1:  ldrb    r2, [r6], #1
+              cmp     r2, #0
+              beq     loop
+
+          2:  ldr     r3, [r4, #0x14]
+              tst     r3, #0x20
+              beq     2b
+              str     r2, [r4, #0x00]
+              b       1b
+
+          msg:
+              .asciz  "\r\nHELLO_8040_LZMA2EVA_OK!\r\n"
+          EOF
+
+          arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
+          arm-linux-gnueabi-objcopy -O binary test.o payload.bin
+
+          # Compress with LZMA (format=alone) and pack with official Freetz lzma2eva
+          lzma --format=alone -z -c payload.bin > payload.lzma
+          ./lzma2eva 0x80008000 0x80008000 payload.lzma kernel.raw
+          dd if=kernel.raw of=kernel.image bs=256 conv=sync
+          ls -la kernel.image
+
+      - name: Upload kernel.image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-lzma2eva-test
+          path: kernel.image
