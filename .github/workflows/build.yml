@@ -12,14 +12,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential gcc g++ make gcc-arm-linux-gnueabi git zlib1g-dev
 
-      - name: Compile Freetz-NG tichksum-host and inspect host-tools
+      - name: Compile Freetz-NG tichksum-host
         run: |
           F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
           git clone --depth 1 "$F_URL" freetz-ng
-          ls -la freetz-ng/make/host-tools/
-          ls -la freetz-ng/make/host-tools/tichksum-host/src/
           gcc -O2 freetz-ng/make/host-tools/tichksum-host/src/*.c -o ./tichksum
-          ./tichksum -h || ./tichksum --help || true
 
       - name: Build Bare-Metal UART0 Test and Pack with Freetz-NG
         run: |
@@ -29,6 +26,8 @@ jobs:
           .global _start
           _start:
               msr     cpsr_c, #0xd3
+
+              /* Disable MMU and D-Cache on ARM926EJ-S */
               mrc     p15, 0, r0, c1, c0, 0
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
@@ -36,26 +35,23 @@ jobs:
               mcr     p15, 0, r0, c7, c7, 0
               mcr     p15, 0, r0, c8, c7, 0
 
+              /* Use UART0 (0x01c20000) directly with EVA's existing 38400 baud setup */
               ldr     r4, =0x01c20000
-              ldr     r3, [r4, #0x0c]
-              bic     r3, r3, #0x80
-              str     r3, [r4, #0x0c]
-              ldr     r3, =0x00006001
-              str     r3, [r4, #0x30]
 
           loop:
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
               beq     loop
-              str     r2, [r4, #0x00]
-              mov     r3, #0x10000
-          2:  subs    r3, r3, #1
-              bne     2b
+
+          2:  ldrb    r3, [r4, #0x14]
+              tst     r3, #0x20
+              beq     2b
+              strb    r2, [r4, #0x00]
               b       1b
 
           msg:
-              .asciz  "HELLO_8040!\r\n"
+              .asciz  "\r\nHELLO_8040_OK!\r\n"
           EOF
 
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
@@ -63,6 +59,7 @@ jobs:
 
           python3 -c 'import struct; p=open("payload.bin","rb").read(); open("kernel.image","wb").write(struct.pack("<I",0xfeed1281)+struct.pack("<III",0,len(p),0x80008000)+p+struct.pack("<III",0,0,0x80008000))'
           ./tichksum kernel.image
+          ls -la kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
