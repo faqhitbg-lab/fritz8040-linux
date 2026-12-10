@@ -1,4 +1,4 @@
-name: Build Fritz 8040 with Official Freetz bzimage2eva
+name: Inspect 2008 Evaloader Patches
 
 on:
   workflow_dispatch:
@@ -7,60 +7,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git
-
-      - name: Compile Freetz-NG bzimage2eva
+      - name: Print 100-evaloader.patch and ARM/DaVinci references
         run: |
           F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
           git clone --depth 1 "$F_URL" freetz-ng
-          gcc -O2 freetz-ng/make/host-tools/lzma2eva-host/src/bzimage2eva.c -o ./bzimage2eva
-
-      - name: Build Bare-Metal UART0 Test and Pack with bzimage2eva
-        run: |
-          cat << 'EOF' > test.S
-          .arm
-          .text
-          .global _start
-          _start:
-              msr     cpsr_c, #0xd3
-
-              mrc     p15, 0, r0, c1, c0, 0
-              bic     r0, r0, #0x0005
-              mcr     p15, 0, r0, c1, c0, 0
-              mov     r0, #0
-              mcr     p15, 0, r0, c7, c7, 0
-              mcr     p15, 0, r0, c8, c7, 0
-
-              ldr     r4, =0x01c20000
-
-          loop:
-              adr     r6, msg
-          1:  ldrb    r2, [r6], #1
-              cmp     r2, #0
-              beq     loop
-
-          2:  ldr     r3, [r4, #0x14]
-              tst     r3, #0x20
-              beq     2b
-              str     r2, [r4, #0x00]
-              b       1b
-
-          msg:
-              .asciz  "\r\nHELLO_8040_BZIMAGE2EVA_OK!\r\n"
-          EOF
-
-          arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
-          arm-linux-gnueabi-objcopy -O binary test.o payload.bin
-
-          ./bzimage2eva 0x80008000 0x80008000 payload.bin kernel.raw
-          dd if=kernel.raw of=kernel.image bs=256 conv=sync
-          ls -la kernel.image
-
-      - name: Upload kernel.image artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: fritz8040-bzimage2eva-test
-          path: kernel.image
+          echo "=== 2.6.19.2 EVALOADER ==="
+          cat freetz-ng/make/kernel/patches/2.6.19.2/100-evaloader.patch
+          echo "=== 2.6.13.1 EVALOADER ==="
+          cat freetz-ng/make/kernel/patches/2.6.13.1/100-evaloader.patch
+          echo "=== ARM / DAVINCI SEARCH ==="
+          grep -rn -i "davinci\|8040\|8020\|0xfeed" freetz-ng/tools/ freetz-ng/make/host-tools/ | head -n 50
