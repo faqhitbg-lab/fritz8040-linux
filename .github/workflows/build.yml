@@ -1,4 +1,4 @@
-name: Build Full Linux 5.10 for Fritz Media 8040
+name: Build Full Linux 5.10 Uncompressed EVA for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -11,13 +11,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git zlib1g-dev xz-utils
-
-      - name: Compile Freetz-NG lzma2eva
-        run: |
-          F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
-          git clone --depth 1 "$F_URL" freetz-ng
-          gcc -O2 freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c -lz -o ./lzma2eva
+            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git
 
       - name: Build static BusyBox (ARM)
         run: |
@@ -51,7 +45,7 @@ jobs:
           cd rootfs
           find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
 
-      - name: Build Linux 5.10.275 for TI DM6444
+      - name: Build Linux 5.10.275 zImage for TI DM6444
         run: |
           K_URL=$(printf "%s://%s/pub/linux/kernel/v5.x/linux-5.10.275.tar.xz" "https" "cdn.kernel.org")
           wget -O linux.tar.xz "$K_URL"
@@ -84,9 +78,9 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) Image
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Build ARM Boot Stub and Pack with Official lzma2eva
+      - name: Pack zImage with 2008 Uncompressed EVA Format (0xfeed1281 + bzimage2eva checksum)
         run: |
           cat << 'EOF' > stub.S
           .arm
@@ -95,7 +89,6 @@ jobs:
           _start:
               msr     cpsr_c, #0xd3
 
-              /* Clean D-Cache, Invalidate I-Cache, Disable MMU & Caches */
               mov     r0, #0
               mcr     p15, 0, r0, c7, c10, 4
               mcr     p15, 0, r0, c7, c7, 0
@@ -105,12 +98,10 @@ jobs:
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
 
-              /* Disable UART0 Auto Flow Control (MCR = 0) so CTS pin does not block TX */
               ldr     r4, =0x01c20000
               mov     r3, #0
               str     r3, [r4, #0x10]
 
-              /* Print [BOOT-5.10] on UART0 */
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
@@ -121,25 +112,38 @@ jobs:
               str     r2, [r4, #0x00]
               b       1b
 
-          2:  /* Set r0=0, r1=901 (MACH_TYPE_DAVINCI_EVM), r2=0 and jump to uncompressed Image */
-              mov     r0, #0
+          2:  mov     r0, #0
               ldr     r1, =901
               mov     r2, #0
-              b       kernel_start
+              b       zimage_start
 
           msg:
               .asciz  "\r\n[BOOT-5.10]\r\n"
               .balign 64
-          kernel_start:
+          zimage_start:
           EOF
 
           arm-linux-gnueabi-gcc -nostdlib -c stub.S -o stub.o
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
-          cat stub.bin linux-5.10.275/arch/arm/boot/Image > payload.bin
+          cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-          # Compress full uncompressed Image with AVM EVA LZMA parameters (-lc1 -lp2 -pb2)
-          lzma --format=alone --lzma1=lc=1,lp=2,pb=2,dict=64KiB -z -c payload.bin > payload.lzma
-          ./lzma2eva 0x80008000 0x80008000 payload.lzma kernel.raw
+          python3 - << 'EOF'
+          import struct
+
+          data = open("payload.bin", "rb").read()
+          magic = 0xfeed1281
+          reclength = len(data)
+          loadaddr = 0x80008000
+          entry = 0x80008000
+
+          # Exact bzimage2eva checksum algorithm (~(reclength + loadaddr + sum(data_bytes)) + 1)
+          csum = (reclength + loadaddr + sum(data)) & 0xffffffff
+          csum = ((~csum) + 1) & 0xffffffff
+
+          raw = struct.pack("<III", magic, reclength, loadaddr) + data + struct.pack("<III", csum, 0, entry)
+          open("kernel.raw", "wb").write(raw)
+          EOF
+
           dd if=kernel.raw of=kernel.image bs=256 conv=sync
           ls -lh kernel.image
 
