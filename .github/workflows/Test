@@ -1,1 +1,85 @@
+name: Fast UART0 RTS/PWREMU Test Fritz 8040
 
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install ARM compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi python3
+
+      - name: Build 64-byte UART0 Test with MCR=0x03 and PWREMU=0x6001
+        run: |
+          cat << 'EOF' > test.S
+          .arm
+          .text
+          .global _start
+          _start:
+              msr     cpsr_c, #0xd3
+
+              /* Clean D-Cache, Invalidate I-Cache, Disable MMU & Caches */
+              mov     r0, #0
+              mcr     p15, 0, r0, c7, c10, 4
+              mcr     p15, 0, r0, c7, c7, 0
+              mcr     p15, 0, r0, c8, c7, 0
+              mrc     p15, 0, r0, c1, c0, 0
+              bic     r0, r0, #0x1000
+              bic     r0, r0, #0x0005
+              mcr     p15, 0, r0, c1, c0, 0
+
+              ldr     r4, =0x01c20000
+
+              /* Set DTR=1, RTS=1 (0x03) without AFE so USB-TTL adapter allows data */
+              mov     r3, #0x03
+              str     r3, [r4, #0x10]
+
+              /* Enable UART0 TX/RX in PWREMU_MGMT (0x30) */
+              ldr     r3, =0x00006001
+              str     r3, [r4, #0x30]
+
+          loop:
+              adr     r6, msg
+          1:  ldrb    r2, [r6], #1
+              cmp     r2, #0
+              beq     loop
+          3:  ldr     r3, [r4, #0x14]
+              tst     r3, #0x20
+              beq     3b
+              str     r2, [r4, #0x00]
+              b       1b
+
+          msg:
+              .asciz  "\r\n[UART0-RTS-OK]\r\n"
+          EOF
+
+          arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
+          arm-linux-gnueabi-objcopy -O binary test.o payload.bin
+
+          python3 - << 'EOF'
+          import struct
+
+          data = open("payload.bin", "rb").read()
+          magic = 0xfeed1281
+          reclength = len(data)
+          loadaddr = 0x80008000
+          entry = 0x80008000
+
+          csum = (reclength + loadaddr + sum(data)) & 0xffffffff
+          csum = ((~csum) + 1) & 0xffffffff
+
+          raw = struct.pack("<III", magic, reclength, loadaddr) + data + struct.pack("<III", csum, 0, entry)
+          open("kernel.raw", "wb").write(raw)
+          EOF
+
+          dd if=kernel.raw of=kernel.image bs=256 conv=sync
+          ls -lh kernel.image
+
+      - name: Upload kernel.image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-uart-rts-test
+          path: kernel.image
