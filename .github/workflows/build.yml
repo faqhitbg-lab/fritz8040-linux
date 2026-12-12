@@ -1,4 +1,4 @@
-name: Build Linux 2.6.32.71 for Fritz!Media 8040
+name: Build Linux 2.6.32.71 (0x81000000 + MMU off stub)
 
 on:
   push:
@@ -8,13 +8,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Compile Linux 2.6.32.71 in Ubuntu 16.04 Docker container
+      - name: Compile Linux 2.6.32.71 + MMU-off stub in Ubuntu 16.04
         run: |
           docker run --rm -v "$PWD:/work" -w /work ubuntu:16.04 bash -c '
           set -e
           apt-get update
           apt-get install -y build-essential gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3 ca-certificates
 
+          # 1. Статичен ARM initramfs
           mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
           cat << "EOF" > init.c
           #include <unistd.h>
@@ -36,6 +37,7 @@ jobs:
           find . | cpio -H newc -o > ../initramfs.cpio
           cd /work
 
+          # 2. Сваляне и компилация на Linux 2.6.32.71 (TI DaVinci DM644x)
           CDN="cdn.kernel.org"
           PATH_URL="pub/linux/kernel/v2.6/longterm/v2.6.32/linux-2.6.32.71.tar.xz"
           curl -fL "https://${CDN}/${PATH_URL}" -o linux-2.6.32.71.tar.xz
@@ -68,7 +70,7 @@ jobs:
           sed -i "s/CONFIG_XFS_FS=y/# CONFIG_XFS_FS is not set/g" .config
           sed -i "s/CONFIG_EXT4_FS=y/# CONFIG_EXT4_FS is not set/g" .config
 
-          # Настройваме UART0 конзола (38400), earlyprintk, PHYLIB и initramfs
+          # UART0 (38400), earlyprintk, PHYLIB и initramfs
           cat << "EOF" >> .config
           CONFIG_ARCH_DAVINCI_DM644x=y
           CONFIG_MACH_DAVINCI_EVM=y
@@ -89,10 +91,73 @@ jobs:
           make -j$(nproc) zImage KCFLAGS="-std=gnu89"
           cd /work
 
+          # 3. Асемблерен stub (64 байта): изключва MMU/кешове, печата [STUB-OK], пуска zImage с Machine ID 901
+          cat << "EOF" > stub.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+
+          _start:
+              mrs r0, cpsr
+              orr r0, r0, #0xd3
+              msr cpsr_c, r0
+
+              /* Изключваме MMU, D-Cache и I-Cache на ARM926EJ-S */
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #0x0005
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              nop
+              nop
+
+              /* Настройка на UART0 (0x01c20000): PWREMU_MGMT=0x6001, MCR=0x03 */
+              mov r4, #0x01c00000
+              orr r4, r4, #0x00020000
+              mov r0, #0x6000
+              orr r0, r0, #0x0001
+              str r0, [r4, #0x30]
+              mov r0, #0x03
+              str r0, [r4, #0x10]
+
+              /* Изписваме [STUB-OK] на UART0 */
+              adr r5, msg
+          1:  ldrb r1, [r5], #1
+              cmp r1, #0
+              beq 3f
+          2:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 2b
+              str r1, [r4, #0x00]
+              b 1b
+
+          3:  /* Скок в zImage на отместенe +64 байта (0x40) с Machine ID = 901 (0x385) */
+              mov r0, #0
+              mov r1, #0x300
+              orr r1, r1, #0x085
+              mov r2, #0
+              adr r3, kernel_start
+              bx r3
+
+          msg:
+              .asciz "\r\n[STUB-OK] Booting Linux 2.6.32...\r\n"
+          .balign 64
+          kernel_start:
+          EOF
+
+          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
+          arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
+          cat stub.bin linux-2.6.32.71/arch/arm/boot/zImage > boot_payload.bin
+
+          # 4. Опаковане в EVA LZMA формат на адрес 0x81000000
           python3 - << "EOF"
           import struct, lzma
 
-          with open("linux-2.6.32.71/arch/arm/boot/zImage", "rb") as f:
+          with open("boot_payload.bin", "rb") as f:
               raw = f.read()
 
           filters = [{
@@ -110,8 +175,8 @@ jobs:
 
           magic = 0xfeed1281
           reclength = len(payload)
-          loadaddr = 0x80008000
-          entry = 0x80008000
+          loadaddr = 0x81000000
+          entry = 0x81000000
 
           words = struct.unpack("<%dI" % (reclength // 4), payload)
           data_sum = sum(words) & 0xffffffff
@@ -124,7 +189,7 @@ jobs:
           with open("mtd1", "wb") as out:
               out.write(eva_img)
 
-          print("Created mtd1: %d bytes (uncompressed zImage: %d bytes)" % (len(eva_img), len(raw)))
+          print("Created mtd1: %d bytes (raw payload: %d bytes)" % (len(eva_img), len(raw)))
           EOF
           '
 
