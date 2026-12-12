@@ -8,56 +8,58 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies
+      - name: Install build dependencies and static ARM BusyBox
         run: |
           sudo apt-get update
-          sudo apt-get install -y wget tar bzip2 xz-utils make bc cpio lzma python3 lib32z1 lib32stdc++6
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi busybox-static git make bc cpio lzma python3
 
-      - name: Download ARM EABI GCC 4.9 toolchain
-        run: |
-          set -e
-          wget -q https://linaro.org
-          tar -xf gcc-linaro-4.9-2016.02-x86_64_arm-linux-gnueabi.tar.xz
-          mv gcc-linaro-4.9-2016.02-x86_64_arm-linux-gnueabi /tmp/toolchain
-
-      - name: Download static ARM BusyBox for initramfs
+      - name: Build static ARM initramfs
         run: |
           set -e
           mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
-          wget -q https://busybox.net -O initramfs/bin/busybox
-          chmod +x initramfs/bin/busybox
-          for cmd in sh ash ls cat echo mount ps mkdir dmesg; do
-            ln -s busybox initramfs/bin/$cmd
-          done
-
-          cat << 'EOF' > initramfs/init
-          #!/bin/sh
-          mount -t proc none /proc
-          mount -t sysfs none /sys
-          echo ""
-          echo "=========================================="
-          echo "  LINUX 2.6.32 BOOTED ON FRITZ!MEDIA 8040 "
-          echo "=========================================="
-          exec /bin/sh
+          # Вземаме или компилираме минимален init, ако busybox-static е x86, ползваме мини C init за ARM
+          cat << 'EOF' > init.c
+          #include <unistd.h>
+          #include <sys/mount.h>
+          int main() {
+              mount("none", "/proc", "proc", 0, "");
+              mount("none", "/sys", "sysfs", 0, "");
+              write(1, "\r\n==========================================\r\n", 46);
+              write(1, "  LINUX 2.6.32 BOOTED ON FRITZ!MEDIA 8040 \r\n", 44);
+              write(1, "==========================================\r\n", 46);
+              while(1) { sleep(1); }
+              return 0;
+          }
           EOF
+          arm-linux-gnueabi-gcc -static -Os init.c -o initramfs/init
           chmod +x initramfs/init
 
           cd initramfs
           find . | cpio -H newc -o > ../initramfs.cpio
 
-      - name: Download and configure Linux 2.6.32.71 (TI DaVinci DM644x)
+      - name: Clone and configure Linux 2.6.32.71 (TI DaVinci DM644x)
         run: |
           set -e
-          wget -q https://kernel.org
-          tar -xf linux-2.6.32.71.tar.xz
+          HOST="git.kernel.org"
+          REPO="pub/scm/linux/kernel/git/stable/linux.git"
+          git clone --depth 1 --branch v2.6.32.71 "https://${HOST}/${REPO}" linux-2.6.32.71
           cd linux-2.6.32.71
 
+          # Поправка за по-нов GCC при компилация на старо 2.6 ядро
+          sed -i 's/include\/linux\/compiler-gcc4.h/include\/linux\/compiler-gcc.h/g' include/linux/compiler.h || true
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h || true
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc11.h || true
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc12.h || true
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc13.h || true
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc14.h || true
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc15.h || true
+
           export ARCH=arm
-          export CROSS_COMPILE=/tmp/toolchain/bin/arm-linux-gnueabi-
+          export CROSS_COMPILE=arm-linux-gnueabi-
+          export KCFLAGS="-std=gnu89 -Wno-error -fno-PIE"
 
           make davinci_all_defconfig
 
-          # Включваме конзола на UART0 (38400), earlyprintk и initramfs
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio"
           ./scripts/config --enable CONFIG_DEBUG_KERNEL
@@ -68,14 +70,14 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
 
-          # Премахваме излишните драйвери, за да остане ядрото под 900 KB
+          # Олекотяваме ядрото под 900 KB
           ./scripts/config --disable CONFIG_SOUND
           ./scripts/config --disable CONFIG_USB_SUPPORT
           ./scripts/config --disable CONFIG_FB
           ./scripts/config --disable CONFIG_MODULES
 
-          make olddefconfig || yes "" | make oldconfig
-          make -j$(nproc) zImage
+          yes "" | make oldconfig
+          make -j$(nproc) zImage KCFLAGS="-std=gnu89 -Wno-error -fno-PIE"
 
       - name: Pack zImage into working AVM EVA LZMA format (0xfeed1281 + 0x5a44)
         run: |
@@ -85,7 +87,6 @@ jobs:
           with open("linux-2.6.32.71/arch/arm/boot/zImage", "rb") as f:
               raw = f.read()
 
-          # Стандартна LZMA компресия (lc=3, lp=0, pb=2, dict=32KB) както в sdram-ok
           filters = [{
               "id": lzma.FILTER_LZMA1,
               "dict_size": 32768,
@@ -95,7 +96,6 @@ jobs:
           }]
           comp = lzma.compress(raw, format=lzma.FORMAT_RAW, filters=filters)
 
-          # EVA LZMA контейнер: 0x0000445a ("ZD\0\0") + 4-байтов некомпресиран размер + поток
           payload = struct.pack("<II", 0x0000445a, len(raw)) + comp
           while len(payload) % 4 != 0:
               payload += b"\x00"
