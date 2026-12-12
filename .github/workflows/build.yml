@@ -1,6 +1,7 @@
-name: Build High-RAM (0x82000000) Linux 5.10 SDRAM for Fritz 8040
+name: Build Linux 2.6.32.71 for Fritz!Media 8040
 
 on:
+  push:
   workflow_dispatch:
 
 jobs:
@@ -10,195 +11,113 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git xz-utils
+          sudo apt-get install -y wget tar bzip2 xz-utils make bc cpio lzma python3 lib32z1 lib32stdc++6
 
-      - name: Download and compile OpenWrt srec2bin
+      - name: Download ARM EABI GCC 4.9 toolchain
         run: |
-          FW_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "openwrt" "firmware-utils")
-          git clone --depth 1 "$FW_URL" fw-utils
-          SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
-          gcc -O2 "$SREC_SRC" -o ./srec2bin
+          wget -q https://linaro.org
+          tar -xf gcc-linaro-4.9-2016.02-x86_64_arm-linux-gnueabi.tar.xz
+          mv gcc-linaro-4.9-2016.02-x86_64_arm-linux-gnueabi /tmp/toolchain
 
-      - name: Build tiny static C init shell (~20KB)
+      - name: Download static ARM BusyBox for initramfs
         run: |
-          mkdir -p rootfs/{proc,sys,dev,mnt/usb,bin}
-          cat << 'EOF' > init.c
-          #include <stdio.h>
-          #include <unistd.h>
-          #include <sys/mount.h>
-          #include <sys/stat.h>
-          #include <fcntl.h>
+          mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
+          wget -q https://busybox.net -O initramfs/bin/busybox
+          chmod +x initramfs/bin/busybox
+          for cmd in sh ash ls cat echo mount ps mkdir dmesg; do
+            ln -s busybox initramfs/bin/$cmd
+          done
 
-          int main() {
-              mount("none", "/proc", "proc", 0, "");
-              mount("none", "/sys", "sysfs", 0, "");
-              mount("none", "/dev", "devtmpfs", 0, "");
-              int fd = open("/dev/ttyS0", O_RDWR);
-              if (fd >= 0) {
-                  dup2(fd, 0);
-                  dup2(fd, 1);
-                  dup2(fd, 2);
-              }
-              printf("\n==========================================\n");
-              printf("=== Fritz!Media 8040 LINUX 5.10 ALIVE! ===\n");
-              printf("==========================================\n");
-              fflush(stdout);
-              char buf[128];
-              while (1) {
-                  printf("8040> ");
-                  fflush(stdout);
-                  if (!fgets(buf, sizeof(buf), stdin)) {
-                      sleep(1);
-                      continue;
-                  }
-                  printf("ECHO: %s", buf);
-              }
-              return 0;
-          }
+          cat << 'EOF' > initramfs/init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          echo ""
+          echo "=========================================="
+          echo "  LINUX 2.6.32 BOOTED ON FRITZ!MEDIA 8040 "
+          echo "=========================================="
+          exec /bin/sh
           EOF
-          arm-linux-gnueabi-gcc -static -Os init.c -o rootfs/init
-          arm-linux-gnueabi-strip --strip-all rootfs/init
-          cd rootfs
-          find . -print0 | cpio --null -ov --format=newc | xz --check=crc32 -9 > ../initramfs.cpio.xz
+          chmod +x initramfs/init
 
-      - name: Build tiny Linux 5.10.275 zImage (~1.15MB)
+          cd initramfs
+          find . | cpio -H newc -o > ../initramfs.cpio
+
+      - name: Download and configure Linux 2.6.32.71 (TI DaVinci DM644x)
         run: |
-          K_URL=$(printf "%s://%s/pub/linux/kernel/v5.x/linux-5.10.275.tar.xz" "https" "cdn.kernel.org")
-          wget -O linux.tar.xz "$K_URL"
-          tar -xf linux.tar.xz
-          cd linux-5.10.275
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
-          sed -i 's/=m/=n/g' .config
-          ./scripts/config --disable CONFIG_MODULES
-          ./scripts/config --enable CONFIG_KERNEL_XZ
-          ./scripts/config --enable CONFIG_RD_XZ
-          ./scripts/config --enable CONFIG_CC_OPTIMIZE_FOR_SIZE
+          wget -q https://kernel.org
+          tar -xf linux-2.6.32.71.tar.xz
+          cd linux-2.6.32.71
+
+          export ARCH=arm
+          export CROSS_COMPILE=/tmp/toolchain/bin/arm-linux-gnueabi-
+
+          make davinci_all_defconfig
+
+          # Включваме конзола на UART0 (38400), earlyprintk, initramfs и ARMv5TE
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
-          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.xz"
-          ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
-          ./scripts/config --disable CONFIG_OF
-          ./scripts/config --disable CONFIG_ARM_APPENDED_DTB
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio"
+          ./scripts/config --enable CONFIG_DEBUG_KERNEL
           ./scripts/config --enable CONFIG_DEBUG_LL
-          ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DM644X_UART0
           ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
-          ./scripts/config --enable CONFIG_USB
-          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
-          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
-          ./scripts/config --enable CONFIG_USB_STORAGE
-          ./scripts/config --enable CONFIG_VFAT_FS
-          ./scripts/config --disable CONFIG_NET
-          ./scripts/config --disable CONFIG_FB_DAVINCI
-          ./scripts/config --disable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
-          ./scripts/config --disable CONFIG_SND_DAVINCI_SOC
-          ./scripts/config --disable CONFIG_I2C_DAVINCI
-          ./scripts/config --disable CONFIG_SOUND
-          ./scripts/config --disable CONFIG_DRM
-          ./scripts/config --disable CONFIG_MEDIA_SUPPORT
-          ./scripts/config --disable CONFIG_MTD
-          ./scripts/config --disable CONFIG_DEBUG_INFO
-          ./scripts/config --disable CONFIG_KALLSYMS
-          ./scripts/config --disable CONFIG_BUG
-          ./scripts/config --disable CONFIG_EXT4_FS
-          ./scripts/config --disable CONFIG_NFS_FS
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Pack Linux zImage at 0x82000000 (32MB offset, safe from EVA stack)
+          # Премахваме излишните драйвери, за да остане ядрото под 900 KB
+          ./scripts/config --disable CONFIG_SOUND
+          ./scripts/config --disable CONFIG_USB_SUPPORT
+          ./scripts/config --disable CONFIG_FB
+          ./scripts/config --disable CONFIG_MODULES
+
+          make olddefconfig || yes "" | make oldconfig
+          make -j$(nproc) zImage
+
+      - name: Pack zImage into working AVM EVA LZMA format (0xfeed1281 + 0x5a44)
         run: |
-          cat << 'EOF' > stub.S
-          .arm
-          .text
-          .global _start
-          _start:
-              msr     cpsr_c, #0xd3
-
-          clean_dcache:
-              mrc     p15, 0, r15, c7, c10, 3
-              bne     clean_dcache
-
-              mov     r0, #0
-              mcr     p15, 0, r0, c7, c10, 4
-              mcr     p15, 0, r0, c7, c5, 0
-              mcr     p15, 0, r0, c8, c7, 0
-
-              mrc     p15, 0, r0, c1, c0, 0
-              bic     r0, r0, #0x1000
-              bic     r0, r0, #0x0005
-              mcr     p15, 0, r0, c1, c0, 0
-
-              ldr     r4, =0x01c20000
-              mov     r3, #0x03
-              str     r3, [r4, #0x10]
-              ldr     r3, =0x00006001
-              str     r3, [r4, #0x30]
-
-              adr     r6, msg
-          1:  ldrb    r2, [r6], #1
-              cmp     r2, #0
-              beq     2f
-          3:  ldr     r3, [r4, #0x14]
-              tst     r3, #0x20
-              beq     3b
-              str     r2, [r4, #0x00]
-              b       1b
-
-          2:  mov     r0, #0
-              ldr     r1, =901
-              mov     r2, #0
-              b       zimage_start
-
-          msg:
-              .asciz  "\r\n[LINUX-5.10-START]\r\n"
-              .balign 64
-          zimage_start:
-          EOF
-
-          arm-linux-gnueabi-gcc -nostdlib -c stub.S -o stub.o
-          arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
-          cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
-
-          python3 -c 'open("tiny.bin","wb").write(b"\x11\x22\x33\x44"*4)'
-          arm-linux-gnueabi-objcopy -I binary -O srec --change-addresses 0x82000000 tiny.bin sample.srec
-          ./srec2bin sample.srec sample.bin
-
           python3 - << 'EOF'
-          import struct
+          import struct, lzma
 
-          sample = open("sample.bin", "rb").read()
-          data = open("payload.bin", "rb").read()
-          while len(data) % 4 != 0:
-              data += b"\x00"
+          with open("linux-2.6.32.71/arch/arm/boot/zImage", "rb") as f:
+              raw = f.read()
 
-          idx = sample.find(b"\x11\x22\x33\x44"*4)
-          ftr = sample[idx+16:]
-          magic = struct.unpack("<I", sample[:4])[0]
-          words = struct.unpack(f"<{len(data)//4}I", data)
+          # Стандартна LZMA компресия (lc=3, lp=0, pb=2, dict=32KB) както в sdram-ok
+          filters = [{
+              "id": lzma.FILTER_LZMA1,
+              "dict_size": 32768,
+              "lc": 3,
+              "lp": 0,
+              "pb": 2,
+          }]
+          comp = lzma.compress(raw, format=lzma.FORMAT_RAW, filters=filters)
 
-          s_words = struct.unpack("<4I", b"\x11\x22\x33\x44"*4)
-          s_csum = struct.unpack("<I", ftr[:4])[0]
+          # EVA LZMA контейнер: 0x0000445a ("ZD\0\0") + 4-байтов некомпресиран размер + поток
+          payload = struct.pack("<II", 0x0000445a, len(raw)) + comp
+          while len(payload) % 4 != 0:
+              payload += b"\x00"
 
-          c1 = (~(sum(s_words) + 16 + 0x82000000)) & 0xffffffff
-          c2 = (~sum(s_words)) & 0xffffffff
+          magic = 0xfeed1281
+          reclength = len(payload)
+          loadaddr = 0x80008000
+          entry = 0x80008000
 
-          if s_csum == c1:
-              csum = (~(sum(words) + len(data) + 0x82000000)) & 0xffffffff
-          elif s_csum == c2:
-              csum = (~sum(words)) & 0xffffffff
-          else:
-              csum = (0 - (sum(words) + len(data) + 0x82000000)) & 0xffffffff
+          words = struct.unpack(f"<{reclength // 4}I", payload)
+          data_sum = sum(words) & 0xffffffff
+          csum = (~(reclength + loadaddr + data_sum) + 1) & 0xffffffff
 
-          out = struct.pack("<III", magic, len(data), 0x82000000) + data + struct.pack("<I", csum) + ftr[4:]
-          open("mtd1", "wb").write(out)
+          eva_img = struct.pack("<III", magic, reclength, loadaddr) + payload + struct.pack("<III", csum, 0, entry)
+          pad = (256 - (len(eva_img) % 256)) % 256
+          eva_img += b"\x00" * pad
+
+          with open("mtd1", "wb") as out:
+              out.write(eva_img)
+
+          print(f"Created mtd1: {len(eva_img)} bytes (uncompressed zImage: {len(raw)} bytes)")
           EOF
-          ls -lh mtd1
 
-      - name: Upload 0x82000000 mtd1 SDRAM image artifact
+      - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-sdram-0x82000000
+          name: fritz8040-linux-2.6.32
           path: mtd1
