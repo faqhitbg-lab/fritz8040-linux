@@ -1,4 +1,4 @@
-name: Fast UART0 RTS/PWREMU Test Fritz 8040
+name: Video & UART Visual Proof Test Fritz 8040
 
 on:
   workflow_dispatch:
@@ -7,12 +7,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install ARM compiler
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi python3
+          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git python3
 
-      - name: Build 64-byte UART0 Test with MCR=0x03 and PWREMU=0x6001
+      - name: Compile Freetz-NG tichksum-host
+        run: |
+          F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
+          git clone --depth 1 "$F_URL" freetz-ng
+          gcc -O2 freetz-ng/make/host-tools/tichksum-host/src/*.c -o ./tichksum
+
+      - name: Build Video Framebuffer Fill + UART0 Test
         run: |
           cat << 'EOF' > test.S
           .arm
@@ -31,21 +37,27 @@ jobs:
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
 
-              ldr     r4, =0x01c20000
+              /* Fill upper 16MB of RAM (0x83000000 - 0x84000000) to overwrite TV framebuffer */
+              ldr     r0, =0x83000000
+              ldr     r1, =0x84000000
+              ldr     r2, =0xffffffff
+          fb_loop:
+              str     r2, [r0], #4
+              cmp     r0, r1
+              blo     fb_loop
 
-              /* Set DTR=1, RTS=1 (0x03) without AFE so USB-TTL adapter allows data */
+              /* Configure UART0 (0x01c20000) with RTS=1 and TX/RX enabled */
+              ldr     r4, =0x01c20000
               mov     r3, #0x03
               str     r3, [r4, #0x10]
-
-              /* Enable UART0 TX/RX in PWREMU_MGMT (0x30) */
               ldr     r3, =0x00006001
               str     r3, [r4, #0x30]
 
-          loop:
+          uart_loop:
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
-              beq     loop
+              beq     uart_loop
           3:  ldr     r3, [r4, #0x14]
               tst     r3, #0x20
               beq     3b
@@ -53,7 +65,7 @@ jobs:
               b       1b
 
           msg:
-              .asciz  "\r\n[UART0-RTS-OK]\r\n"
+              .asciz  "\r\n[VIDEO-AND-UART-OK]\r\n"
           EOF
 
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
@@ -62,24 +74,26 @@ jobs:
           python3 - << 'EOF'
           import struct
 
-          data = open("payload.bin", "rb").read()
-          magic = 0xfeed1281
-          reclength = len(data)
-          loadaddr = 0x80008000
-          entry = 0x80008000
+          p = open("payload.bin", "rb").read()
+          while len(p) % 4 != 0:
+              p += b"\x00"
 
-          csum = (reclength + loadaddr + sum(data)) & 0xffffffff
-          csum = ((~csum) + 1) & 0xffffffff
+          words = struct.unpack(f"<{len(p)//4}I", p)
+          blk_csum = (~sum(words)) & 0xffffffff
 
-          raw = struct.pack("<III", magic, reclength, loadaddr) + data + struct.pack("<III", csum, 0, entry)
-          open("kernel.raw", "wb").write(raw)
+          # Exact 28-byte 0xfeed1281 structure + tichksum (which previously passed checksum check)
+          img = struct.pack("<I", 0xfeed1281)
+          img += struct.pack("<III", blk_csum, len(p), 0x80008000) + p
+          img += struct.pack("<III", 0, 0, 0x80008000)
+
+          open("kernel.image", "wb").write(img)
           EOF
 
-          dd if=kernel.raw of=kernel.image bs=256 conv=sync
-          ls -lh kernel.image
+          ./tichksum kernel.image
+          ls -la kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-uart-rts-test
+          name: fritz8040-video-test
           path: kernel.image
