@@ -1,4 +1,4 @@
-name: Build Linux 2.6.32.71 (Working 0xfeedfa42 EVA Format)
+name: Build Linux 2.6.32.71 Flash Image (mtd1)
 
 on:
   push:
@@ -8,12 +8,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Compile Linux 2.6.32.71 + Working 0xfeedfa42 Packer
+      - name: Compile Compact Linux 2.6.32.71 + Self-Relocating Stub
         run: |
           docker run --rm -v "$PWD:/work" -w /work ubuntu:16.04 bash -c '
           set -e
           apt-get update
-          apt-get install -y build-essential gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio python3 ca-certificates
+          apt-get install -y build-essential gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3 ca-certificates
 
           # 1. Статичен ARM initramfs
           mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
@@ -37,7 +37,7 @@ jobs:
           find . | cpio -H newc -o > ../initramfs.cpio
           cd /work
 
-          # 2. Компилация на Linux 2.6.32.71 (TI DaVinci DM644x)
+          # 2. Компилация на компактен Linux 2.6.32.71 (TI DaVinci DM644x)
           CDN="cdn.kernel.org"
           PATH_URL="pub/linux/kernel/v2.6/longterm/v2.6.32/linux-2.6.32.71.tar.xz"
           curl -fL "https://${CDN}/${PATH_URL}" -o linux-2.6.32.71.tar.xz
@@ -61,18 +61,22 @@ jobs:
           sed -i "s/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g" .config
           sed -i "s/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g" .config
 
-          sed -i "s/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g" .config
-          sed -i "s/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g" .config
-          sed -i "s/CONFIG_FB=y/# CONFIG_FB is not set/g" .config
-          sed -i "s/CONFIG_MODULES=y/# CONFIG_MODULES is not set/g" .config
-          sed -i "s/CONFIG_XFS_FS=y/# CONFIG_XFS_FS is not set/g" .config
-          sed -i "s/CONFIG_EXT4_FS=y/# CONFIG_EXT4_FS is not set/g" .config
+          for opt in CONFIG_SOUND CONFIG_USB_SUPPORT CONFIG_FB CONFIG_MODULES \
+                     CONFIG_XFS_FS CONFIG_EXT4_FS CONFIG_EXT3_FS CONFIG_EXT2_FS \
+                     CONFIG_NFS_FS CONFIG_INET CONFIG_WIRELESS CONFIG_I2C \
+                     CONFIG_SPI CONFIG_MTD CONFIG_SCSI CONFIG_ATA CONFIG_INPUT \
+                     CONFIG_HWMON CONFIG_RTC_CLASS CONFIG_KALLSYMS CONFIG_BUG \
+                     CONFIG_ELF_CORE CONFIG_AIO CONFIG_EPOLL CONFIG_SIGNALFD \
+                     CONFIG_TIMERFD CONFIG_EVENTFD CONFIG_SHMEM CONFIG_SWAP; do
+            sed -i "s/${opt}=y/# ${opt} is not set/g" .config
+          done
 
           cat << "EOF" >> .config
           CONFIG_ARCH_DAVINCI_DM644x=y
           CONFIG_MACH_DAVINCI_EVM=y
           CONFIG_NET=y
           CONFIG_PHYLIB=y
+          CONFIG_CC_OPTIMIZE_FOR_SIZE=y
           CONFIG_BLK_DEV_INITRD=y
           CONFIG_INITRAMFS_SOURCE="../initramfs.cpio"
           CONFIG_DEBUG_KERNEL=y
@@ -88,7 +92,7 @@ jobs:
           make -j$(nproc) zImage KCFLAGS="-std=gnu89"
           cd /work
 
-          # 3. Точният работещ ARM stub от файла [SDRAM-OK] + скок към zImage (Machine ID 901)
+          # 3. Stub: изключва MMU/кешове, печата [BOOT-OK], мести zImage на 0x81000000 и скача там
           cat << "EOF" > stub.S
           .syntax unified
           .arm
@@ -118,15 +122,24 @@ jobs:
               str r1, [r4]
               b 1b
 
-          3:  mov r0, #0
+          3:  adr r6, kernel_start
+              ldr r7, =0x81000000
+              ldr r8, =0x180000
+          copy_loop:
+              ldr r9, [r6], #4
+              str r9, [r7], #4
+              subs r8, r8, #4
+              bne copy_loop
+
+              mov r0, #0
               ldr r1, =901
               mov r2, #0
-              adr r3, kernel_start
+              ldr r3, =0x81000000
               bx r3
 
           .ltorg
           msg:
-              .asciz "\r\n[SDRAM-OK] Jumping to Linux 2.6.32...\r\n"
+              .asciz "\r\n[BOOT-OK] Starting Linux 2.6.32...\r\n"
           .balign 64
           kernel_start:
           EOF
@@ -135,41 +148,48 @@ jobs:
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           cat stub.bin linux-2.6.32.71/arch/arm/boot/zImage > payload.bin
 
-          # 4. Опаковане 1:1 в работещия 0xfeedfa42 формат от файла [SDRAM-OK]
+          # 4. Опаковане в работещия за MEDIA FLSH формат (0xfeed1281 + 0x5a44 LZMA)
           python3 - << "EOF"
-          import struct
+          import struct, lzma
 
           with open("payload.bin", "rb") as f:
-              code = f.read()
+              raw = f.read()
 
-          while len(code) % 4 != 0:
-              code += b"\x00"
+          filters = [{
+              "id": lzma.FILTER_LZMA1,
+              "dict_size": 32768,
+              "lc": 3,
+              "lp": 0,
+              "pb": 2,
+          }]
+          comp = lzma.compress(raw, format=lzma.FORMAT_RAW, filters=filters)
 
-          # Зареждаме на 0x81000000 (в свободната RAM над EVA 0x806DA820)
-          load_addr = 0x81000000
+          payload = struct.pack("<II", 0x0000445a, len(raw)) + comp
+          while len(payload) % 4 != 0:
+              payload += b"\x00"
 
-          # 20-байтов GNU note блок (точно както в работещия файл)
-          note = struct.pack("<III", 4, 16, 3) + b"GNU\x00" + (b"\x00" * 16)
-          # В работещия файл header_offset=0x24 (36 байта), затова ползваме 20-байтов блок:
-          note20 = struct.pack("<III", 4, 4, 3) + b"GNU\x00" + b"\x11\x22\x33\x44"
+          magic = 0xfeed1281
+          reclength = len(payload)
+          loadaddr = 0x80008000
+          entry = 0x80008000
 
-          # Запис с данни: [дължина_на_кода, адрес_на_зареждане] + код + [0, entry_адрес, 0x80000000]
-          record = struct.pack("<II", len(code), load_addr) + code + struct.pack("<III", 0, load_addr, 0x80000000)
+          words = struct.unpack("<%dI" % (reclength // 4), payload)
+          data_sum = sum(words) & 0xffffffff
+          csum = (~(reclength + loadaddr + data_sum) + 1) & 0xffffffff
 
-          # Начален 16-байтов хедър: 0xfeedfa42, 0x24 (36), len(record), 0
-          header = struct.pack("<IIII", 0xfeedfa42, 0x24, len(record), 0)
+          eva_img = struct.pack("<III", magic, reclength, loadaddr) + payload + struct.pack("<III", csum, 0, entry)
+          pad = (256 - (len(eva_img) % 256)) % 256
+          eva_img += b"\x00" * pad
 
-          out_data = header + note20 + record
-          with open("linux_sdram.bin", "wb") as out:
-              out.write(out_data)
+          with open("mtd1", "wb") as out:
+              out.write(eva_img)
 
-          print("Created linux_sdram.bin: %d bytes" % len(out_data))
+          print("Created mtd1: %d bytes (raw: %d bytes)" % (len(eva_img), len(raw)))
           EOF
           '
 
-      - name: Upload linux_sdram.bin artifact
+      - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-2.6.32-sdram
-          path: linux_sdram.bin
-
+          name: fritz8040-linux-2.6.32-flsh
+          path: mtd1
