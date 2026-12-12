@@ -1,4 +1,4 @@
-name: Build Linux 2.6.32.71 Flash Image (mtd1)
+name: Build Linux 2.6.32.71 Flash Image (Exact incbin stub)
 
 on:
   push:
@@ -8,7 +8,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Compile Linux 2.6.32.71 + Self-Relocating Stub
+      - name: Compile Linux 2.6.32.71 + Exact incbin Stub
         run: |
           docker run --rm -v "$PWD:/work" -w /work ubuntu:16.04 bash -c '
           set -e
@@ -86,9 +86,10 @@ jobs:
 
           yes "" | make oldconfig
           make -j$(nproc) zImage KCFLAGS="-std=gnu89"
+          cp arch/arm/boot/zImage /work/zImage
           cd /work
 
-          # 3. Stub: изключва MMU/кешове, печата [BOOT-OK], мести zImage на 0x81000000 и скача там
+          # 3. Stub с директно .incbin "zImage" (100% точен адрес, без застъпване)
           cat << "EOF" > stub.S
           .syntax unified
           .arm
@@ -112,20 +113,23 @@ jobs:
           1:  ldrb r1, [r5], #1
               cmp r1, #0
               beq 3f
-          2:  ldr r2, [r4, #0x14]
+              mov r6, #0x10000
+          2:  subs r6, r6, #1
+              beq 25f
+              ldr r2, [r4, #0x14]
               tst r2, #0x20
               beq 2b
-              str r1, [r4]
+          25: str r1, [r4]
               b 1b
 
           3:  adr r6, kernel_start
-              ldr r7, =0x81000000
-              ldr r8, =0x280000
+              adr r7, kernel_end
+              ldr r8, =0x81000000
           copy_loop:
               ldr r9, [r6], #4
-              str r9, [r7], #4
-              subs r8, r8, #4
-              bne copy_loop
+              str r9, [r8], #4
+              cmp r6, r7
+              blo copy_loop
 
               mov r0, #0
               ldr r1, =901
@@ -136,13 +140,15 @@ jobs:
           .ltorg
           msg:
               .asciz "\r\n[BOOT-OK] Starting Linux 2.6.32...\r\n"
-          .balign 64
+          .balign 16
           kernel_start:
+              .incbin "zImage"
+          .balign 16
+          kernel_end:
           EOF
 
           arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
-          arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
-          cat stub.bin linux-2.6.32.71/arch/arm/boot/zImage > payload.bin
+          arm-linux-gnueabi-objcopy -O binary stub.o payload.bin
 
           # 4. Опаковане в работещия за MEDIA FLSH формат (0xfeed1281 + 0x5a44 LZMA)
           python3 - << "EOF"
@@ -189,3 +195,4 @@ jobs:
         with:
           name: fritz8040-linux-2.6.32-flsh
           path: mtd1
+
