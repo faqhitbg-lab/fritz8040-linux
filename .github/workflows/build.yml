@@ -8,16 +8,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies and static ARM BusyBox
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi busybox-static git make bc cpio lzma python3
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi git make bc cpio lzma python3
 
       - name: Build static ARM initramfs
         run: |
           set -e
           mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
-          # Вземаме или компилираме минимален init, ако busybox-static е x86, ползваме мини C init за ARM
           cat << 'EOF' > init.c
           #include <unistd.h>
           #include <sys/mount.h>
@@ -37,7 +36,7 @@ jobs:
           cd initramfs
           find . | cpio -H newc -o > ../initramfs.cpio
 
-      - name: Clone and configure Linux 2.6.32.71 (TI DaVinci DM644x)
+      - name: Clone and configure Linux 2.6.32.71 (TI DaVinci DM644x only)
         run: |
           set -e
           HOST="git.kernel.org"
@@ -45,8 +44,7 @@ jobs:
           git clone --depth 1 --branch v2.6.32.71 "https://${HOST}/${REPO}" linux-2.6.32.71
           cd linux-2.6.32.71
 
-          # Поправка за по-нов GCC при компилация на старо 2.6 ядро
-          sed -i 's/include\/linux\/compiler-gcc4.h/include\/linux\/compiler-gcc.h/g' include/linux/compiler.h || true
+          # Поправка за GCC 15 в старото 2.6 ядро
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h || true
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc11.h || true
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc12.h || true
@@ -54,12 +52,22 @@ jobs:
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc14.h || true
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc15.h || true
 
+          # Поправка за multiple definition на yylloc в dtc при GCC 10+
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
+
           export ARCH=arm
           export CROSS_COMPILE=arm-linux-gnueabi-
-          export KCFLAGS="-std=gnu89 -Wno-error -fno-PIE"
 
           make davinci_all_defconfig
 
+          # Оставяме САМО TI DaVinci DM644x (TMS320DM6444), махаме DM355/DM365/DM646x
+          ./scripts/config --enable CONFIG_ARCH_DAVINCI_DM644x
+          ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM355
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM365
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM646x
+
+          # Конзола на UART0 (38400), earlyprintk и вграден initramfs
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio"
           ./scripts/config --enable CONFIG_DEBUG_KERNEL
@@ -70,14 +78,15 @@ jobs:
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
 
-          # Олекотяваме ядрото под 900 KB
+          # Олекотяваме ядрото под 800 KB
           ./scripts/config --disable CONFIG_SOUND
           ./scripts/config --disable CONFIG_USB_SUPPORT
           ./scripts/config --disable CONFIG_FB
           ./scripts/config --disable CONFIG_MODULES
+          ./scripts/config --disable CONFIG_NET
 
           yes "" | make oldconfig
-          make -j$(nproc) zImage KCFLAGS="-std=gnu89 -Wno-error -fno-PIE"
+          make -j$(nproc) zImage KCFLAGS="-std=gnu89 -Wno-error -fcommon -fno-PIE"
 
       - name: Pack zImage into working AVM EVA LZMA format (0xfeed1281 + 0x5a44)
         run: |
