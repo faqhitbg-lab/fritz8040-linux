@@ -55,7 +55,7 @@ jobs:
           CONFIG_REBOOT=y
           CONFIG_HALT=y
           EOF
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" CONFIG_PREFIX=../rootfs install
 
