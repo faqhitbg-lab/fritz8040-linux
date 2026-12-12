@@ -1,4 +1,4 @@
-name: Build Linux 2.6.32.71 Flash Image (Exact incbin stub)
+name: Test Working 0xfeedfa42 Format in Flash (mtd1)
 
 on:
   push:
@@ -8,95 +8,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Compile Linux 2.6.32.71 + Exact incbin Stub
+      - name: Build 0xfeedfa42 Flash Test (10 seconds)
         run: |
-          docker run --rm -v "$PWD:/work" -w /work ubuntu:16.04 bash -c '
-          set -e
-          apt-get update
-          apt-get install -y build-essential gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3 ca-certificates
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi python3
 
-          # 1. Статичен ARM initramfs
-          mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
-          cat << "EOF" > init.c
-          #include <unistd.h>
-          #include <sys/mount.h>
-          int main() {
-              mount("none", "/proc", "proc", 0, "");
-              mount("none", "/sys", "sysfs", 0, "");
-              write(1, "\r\n==========================================\r\n", 46);
-              write(1, "  LINUX 2.6.32 BOOTED ON FRITZ!MEDIA 8040 \r\n", 44);
-              write(1, "==========================================\r\n", 46);
-              while(1) { sleep(1); }
-              return 0;
-          }
-          EOF
-          arm-linux-gnueabi-gcc -static -Os init.c -o initramfs/init
-          chmod +x initramfs/init
-
-          cd initramfs
-          find . | cpio -H newc -o > ../initramfs.cpio
-          cd /work
-
-          # 2. Компилация на Linux 2.6.32.71 (TI DaVinci DM644x)
-          CDN="cdn.kernel.org"
-          PATH_URL="pub/linux/kernel/v2.6/longterm/v2.6.32/linux-2.6.32.71.tar.xz"
-          curl -fL "https://${CDN}/${PATH_URL}" -o linux-2.6.32.71.tar.xz
-          tar -xf linux-2.6.32.71.tar.xz
-          cd linux-2.6.32.71
-
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h
-          sed -i "s/defined(@val)/@val/g" kernel/timeconst.pl
-
-          export ARCH=arm
-          export CROSS_COMPILE=arm-linux-gnueabi-
-
-          make davinci_all_defconfig
-
-          sed -i "s/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/g" .config
-          sed -i "s/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/g" .config
-          sed -i "s/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/g" .config
-          sed -i "s/CONFIG_MACH_DAVINCI_DM6467_EVM=y/# CONFIG_MACH_DAVINCI_DM6467_EVM is not set/g" .config
-          sed -i "s/CONFIG_MACH_DAVINCI_DM355_EVM=y/# CONFIG_MACH_DAVINCI_DM355_EVM is not set/g" .config
-          sed -i "s/CONFIG_MACH_DAVINCI_DM365_EVM=y/# CONFIG_MACH_DAVINCI_DM365_EVM is not set/g" .config
-          sed -i "s/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g" .config
-          sed -i "s/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g" .config
-
-          sed -i "s/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g" .config
-          sed -i "s/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g" .config
-          sed -i "s/CONFIG_FB=y/# CONFIG_FB is not set/g" .config
-          sed -i "s/CONFIG_MODULES=y/# CONFIG_MODULES is not set/g" .config
-          sed -i "s/CONFIG_XFS_FS=y/# CONFIG_XFS_FS is not set/g" .config
-          sed -i "s/CONFIG_EXT4_FS=y/# CONFIG_EXT4_FS is not set/g" .config
-
-          cat << "EOF" >> .config
-          CONFIG_ARCH_DAVINCI_DM644x=y
-          CONFIG_MACH_DAVINCI_EVM=y
-          CONFIG_NET=y
-          CONFIG_PHYLIB=y
-          CONFIG_BLK_DEV_INITRD=y
-          CONFIG_INITRAMFS_SOURCE="../initramfs.cpio"
-          CONFIG_DEBUG_KERNEL=y
-          CONFIG_DEBUG_LL=y
-          CONFIG_EARLY_PRINTK=y
-          CONFIG_SERIAL_8250=y
-          CONFIG_SERIAL_8250_CONSOLE=y
-          CONFIG_CMDLINE="console=ttyS0,38400n8 earlyprintk mem=64M"
-          CONFIG_CMDLINE_FORCE=y
-          EOF
-
-          yes "" | make oldconfig
-          make -j$(nproc) zImage KCFLAGS="-std=gnu89"
-          cp arch/arm/boot/zImage /work/zImage
-          cd /work
-
-          # 3. Stub с директно .incbin "zImage" и .equ KSIZE
-          cat << "EOF" > stub.S
+          cat << 'EOF' > stub.S
           .syntax unified
           .arm
           .text
           .global _start
-
-          .equ KSIZE, kernel_end - kernel_start
 
           _start:
               msr cpsr_c, #0xd3
@@ -111,89 +32,74 @@ jobs:
               nop
 
               ldr r4, =0x01c20000
+          loop:
               adr r5, msg
           1:  ldrb r1, [r5], #1
               cmp r1, #0
-              beq 3f
-              mov r6, #0x10000
-          2:  subs r6, r6, #1
-              beq 25f
-              ldr r2, [r4, #0x14]
+              beq delay
+          2:  ldr r2, [r4, #0x14]
               tst r2, #0x20
               beq 2b
-          25: str r1, [r4]
+              str r1, [r4]
               b 1b
 
-          3:  adr r6, kernel_start
-              ldr r7, =KSIZE
-              ldr r8, =0x81000000
-          copy_loop:
-              ldr r9, [r6], #4
-              str r9, [r8], #4
-              subs r7, r7, #4
-              bhi copy_loop
-
-              mov r0, #0
-              ldr r1, =901
-              mov r2, #0
-              ldr r3, =0x81000000
-              bx r3
+          delay:
+              ldr r3, =0x200000
+          3:  subs r3, r3, #1
+              bne 3b
+              b loop
 
           .ltorg
           msg:
-              .asciz "\r\n[BOOT-OK] Starting Linux 2.6.32...\r\n"
-          .balign 16
-          kernel_start:
-              .incbin "zImage"
-          .balign 16
-          kernel_end:
+              .asciz "\r\n[FLSH-0xFEEDFA42-OK]\r\n"
+          .balign 4
           EOF
 
-          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
-          arm-linux-gnueabi-objcopy -O binary stub.o payload.bin
+          arm-none-eabi-as -march=armv5te stub.S -o stub.o
+          arm-none-eabi-objcopy -O binary stub.o stub.bin
 
-          # 4. Опаковане в работещия за MEDIA FLSH формат (0xfeed1281 + 0x5a44 LZMA)
-          python3 - << "EOF"
-          import struct, lzma
+          python3 - << 'EOF'
+          import struct
 
-          with open("payload.bin", "rb") as f:
-              raw = f.read()
+          with open("stub.bin", "rb") as f:
+              code = f.read()
 
-          filters = [{
-              "id": lzma.FILTER_LZMA1,
-              "dict_size": 32768,
-              "lc": 3,
-              "lp": 0,
-              "pb": 2,
-          }]
-          comp = lzma.compress(raw, format=lzma.FORMAT_RAW, filters=filters)
+          while len(code) % 4 != 0:
+              code += b"\x00"
 
-          payload = struct.pack("<II", 0x0000445a, len(raw)) + comp
-          while len(payload) % 4 != 0:
-              payload += b"\x00"
+          load_addr = 0x80008000
 
-          magic = 0xfeed1281
-          reclength = len(payload)
-          loadaddr = 0x80008000
-          entry = 0x80008000
+          # 1:1 структурата на работещия файл (0xfeedfa42)
+          note20 = struct.pack("<III", 4, 4, 3) + b"GNU\x00" + b"\xe2\x67\xd7\x5f"
+          record = struct.pack("<II", len(code), load_addr) + code + struct.pack("<III", 0, load_addr, 0x80000000)
+          header = struct.pack("<IIII", 0xfeedfa42, 0x24, len(record), 0)
 
-          words = struct.unpack("<%dI" % (reclength // 4), payload)
-          data_sum = sum(words) & 0xffffffff
-          csum = (~(reclength + loadaddr + data_sum) + 1) & 0xffffffff
+          body = header + note20 + record
 
-          eva_img = struct.pack("<III", magic, reclength, loadaddr) + payload + struct.pack("<III", csum, 0, entry)
-          pad = (256 - (len(eva_img) % 256)) % 256
-          eva_img += b"\x00" * pad
+          # Подравняваме до 256 байта (оставяйки 8 байта накрая за TI tichksum "#RCC" + CRC32)
+          pad_len = (256 - ((len(body) + 8) % 256)) % 256
+          padded = body + (b"\x00" * pad_len)
+
+          # TI tichksum (полином 0xedb88320 без крайно инвертиране, както при AVM flash образите)
+          crc = 0xffffffff
+          for b in padded:
+              crc ^= b
+              for _ in range(8):
+                  if crc & 1:
+                      crc = (crc >> 1) ^ 0xedb88320
+                  else:
+                      crc >>= 1
+
+          tichksum = struct.pack("<II", 0x43435223, crc & 0xffffffff)
 
           with open("mtd1", "wb") as out:
-              out.write(eva_img)
+              out.write(padded + tichksum)
 
-          print("Created mtd1: %d bytes (raw: %d bytes)" % (len(eva_img), len(raw)))
+          print("Created mtd1: %d bytes" % (len(padded) + 8))
           EOF
-          '
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-2.6.32-flsh
+          name: fritz8040-flsh-test
           path: mtd1
