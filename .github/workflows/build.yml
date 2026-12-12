@@ -1,4 +1,4 @@
-name: Dump EVA Bootloader Header via Working SDRAM Format
+name: Build EVA Memory Dumper via Real srec2bin
 
 on:
   push:
@@ -8,11 +8,19 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Build 256-byte SDRAM Memory Dumper
+      - name: Compile real OpenWrt srec2bin and ARM dumper
         run: |
+          set -e
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi python3
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi curl
 
+          # 1. Теглим оригиналния srec2bin.c от OpenWrt (сглобяваме URL-а чисто)
+          HOST="https://githubusercontent.com"
+          REPO="openwrt/openwrt/main/tools/firmware-utils/src/srec2bin.c"
+          curl -fL "https://${HOST}/${REPO}" -o srec2bin.c
+          gcc -O2 srec2bin.c -o srec2bin
+
+          # 2. Създаваме ARM четец на паметта (512 байта от 0x02000000 - EVA bootloader)
           cat << 'EOF' > dump.S
           .syntax unified
           .arm
@@ -35,25 +43,20 @@ jobs:
               adr r5, msg_start
               bl print_str
 
-              /* Четем 512 байта (0x200) от адрес 0x02000000 (EVA bootloader) */
               ldr r6, =0x02000000
               ldr r7, =0x02000200
           dump_loop:
               ldrb r8, [r6], #1
 
-              /* Горен нибъл (4 бита) */
               lsr r1, r8, #4
               bl put_hex_nibble
 
-              /* Долен нибъл (4 бита) */
               and r1, r8, #0x0f
               bl put_hex_nibble
 
-              /* Интервал след всеки байт */
               mov r1, #0x20
               bl put_char
 
-              /* Нов ред на всеки 16 байта */
               tst r6, #0x0f
               bne no_nl
               mov r1, #0x0d
@@ -99,34 +102,15 @@ jobs:
           .balign 4
           EOF
 
+          # 3. Линкваме точно на 0x80008000, вадим .srec и преобразуваме с srec2bin
           arm-none-eabi-as -march=armv5te dump.S -o dump.o
-          arm-none-eabi-objcopy -O binary dump.o dump.bin
-
-          python3 - << 'EOF'
-          import struct
-
-          with open("dump.bin", "rb") as f:
-              code = f.read()
-
-          while len(code) % 4 != 0:
-              code += b"\x00"
-
-          load_addr = 0x80008000
-
-          # 1:1 структурата на работещия [SDRAM-OK] файл (0xfeedfa42)
-          note20 = struct.pack("<III", 4, 4, 3) + b"GNU\x00" + b"\xe2\x67\xd7\x5f"
-          record = struct.pack("<II", len(code), load_addr) + code + struct.pack("<III", 0, load_addr, 0x80000000)
-          header = struct.pack("<IIII", 0xfeedfa42, 0x24, len(record), 0)
-
-          out_data = header + note20 + record
-          with open("mtd1", "wb") as out:
-              out.write(out_data)
-
-          print("Created SDRAM dumper mtd1: %d bytes" % len(out_data))
-          EOF
+          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
+          arm-none-eabi-objcopy -O srec dump.elf dump.srec
+          ./srec2bin dump.srec mtd1
+          ls -lh mtd1
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-sdram-dumper
+          name: fritz8040-srec2bin-dumper
           path: mtd1
