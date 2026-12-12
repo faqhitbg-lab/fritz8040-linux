@@ -12,13 +12,11 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi curl
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
 
-          # 1. Теглим оригиналния srec2bin.c от OpenWrt (сглобяваме URL-а чисто)
-          HOST="https://githubusercontent.com"
-          REPO="openwrt/openwrt/main/tools/firmware-utils/src/srec2bin.c"
-          curl -fL "https://${HOST}/${REPO}" -o srec2bin.c
-          gcc -O2 srec2bin.c -o srec2bin
+          # 1. Вземаме оригиналния srec2bin.c директно от OpenWrt firmware-utils
+          git clone --depth 1 https://github.com
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
 
           # 2. Създаваме ARM четец на паметта (512 байта от 0x02000000 - EVA bootloader)
           cat << 'EOF' > dump.S
@@ -102,7 +100,7 @@ jobs:
           .balign 4
           EOF
 
-          # 3. Линкваме точно на 0x80008000, вадим .srec и преобразуваме с srec2bin
+          # 3. Линкваме на 0x80008000, вадим .srec и преобразуваме с истинския srec2bin
           arm-none-eabi-as -march=armv5te dump.S -o dump.o
           arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
           arm-none-eabi-objcopy -O srec dump.elf dump.srec
