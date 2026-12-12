@@ -7,11 +7,12 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    container: ubuntu:16.04
     steps:
-      - name: Install build dependencies
+      - name: Install build dependencies in Ubuntu 16.04
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3
+          apt-get update
+          apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3 ca-certificates
 
       - name: Build static ARM initramfs
         run: |
@@ -36,7 +37,7 @@ jobs:
           cd initramfs
           find . | cpio -H newc -o > ../initramfs.cpio
 
-      - name: Download and configure Linux 2.6.32.71 (TI DaVinci DM644x only)
+      - name: Download and configure Linux 2.6.32.71 (TI DaVinci DM644x)
         run: |
           set -e
           CDN="cdn.kernel.org"
@@ -45,18 +46,15 @@ jobs:
           tar -xf linux-2.6.32.71.tar.xz
           cd linux-2.6.32.71
 
-          # Поправки за компилация на Linux 2.6.32 с GCC 15
-          for v in 5 6 7 8 9 10 11 12 13 14 15; do
-            cp include/linux/compiler-gcc4.h include/linux/compiler-gcc${v}.h || true
-          done
-          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
+          # В Ubuntu 16.04 компилаторът е GCC 5.4 — копираме compiler-gcc4.h като compiler-gcc5.h
+          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h
 
           export ARCH=arm
           export CROSS_COMPILE=arm-linux-gnueabi-
 
           make davinci_all_defconfig
 
-          # Изключваме всички други DaVinci платки, оставяме САМО DM644x EVM
+          # Оставяме САМО TI DaVinci DM644x (TMS320DM6444)
           sed -i 's/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/g' .config
           sed -i 's/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/g' .config
           sed -i 's/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/g' .config
@@ -66,7 +64,7 @@ jobs:
           sed -i 's/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g' .config
           sed -i 's/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g' .config
 
-          # Олекотяваме излишните подсистеми за минимален размер (~750 KB)
+          # Олекотяваме ядрото под 800 KB
           sed -i 's/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g' .config
           sed -i 's/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g' .config
           sed -i 's/CONFIG_FB=y/# CONFIG_FB is not set/g' .config
@@ -89,7 +87,7 @@ jobs:
           EOF
 
           yes "" | make oldconfig
-          make -j$(nproc) zImage KCFLAGS="-std=gnu89 -fgnu89-inline -Wno-error -fcommon -fno-PIE"
+          make -j$(nproc) zImage
 
       - name: Pack zImage into working AVM EVA LZMA format (0xfeed1281 + 0x5a44)
         run: |
