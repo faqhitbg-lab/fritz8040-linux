@@ -1,4 +1,4 @@
-name: Build 1.2MB Linux 5.10 SDRAM (srec2bin) for Fritz 8040
+name: Build Single-Block 0xfeedfa42 Linux 5.10 for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -108,7 +108,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Pack Linux zImage at 0x80800000 with OpenWrt srec2bin
+      - name: Pack Linux zImage as ONE single 0xfeedfa42 record at 0x80800000
         run: |
           cat << 'EOF' > stub.S
           .arm
@@ -157,13 +157,58 @@ jobs:
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-          arm-linux-gnueabi-objcopy -I binary -O elf32-littlearm -B arm \
-            --change-addresses 0x80800000 payload.bin payload.elf
-          arm-linux-gnueabi-objcopy -O srec --srec-len=255 payload.elf payload.srec
-          ./srec2bin payload.srec mtd1
+          # Build valid 16-byte S3 record using objcopy on a 16-byte binary so checksum is 100% exact
+          python3 -c 'open("tiny.bin","wb").write(b"\x11\x22\x33\x44"*4)'
+          arm-linux-gnueabi-objcopy -I binary -O srec --change-addresses 0x80800000 tiny.bin sample.srec
+          ./srec2bin sample.srec sample.bin
+
+          python3 - << 'EOF'
+          import struct
+
+          sample = open("sample.bin", "rb").read()
+          print("SAMPLE LEN:", len(sample), "HEX:", sample.hex())
+
+          data = open("payload.bin", "rb").read()
+          while len(data) % 4 != 0:
+              data += b"\x00"
+
+          idx = sample.find(b"\x11\x22\x33\x44"*4)
+          hdr = sample[:idx]
+          ftr = sample[idx+16:]
+
+          # Inspect header and footer words from srec2bin
+          print("HDR LEN:", len(hdr), "FTR LEN:", len(ftr))
+          # Standard srec2bin format:
+          # Header: magic(4) [0xfeedfa42]
+          # Record: length(4), load_addr(4), data(length), checksum(4)
+          # End record: length=0(4), exec_addr(4)
+          magic = struct.unpack("<I", sample[:4])[0]
+          words = struct.unpack(f"<{len(data)//4}I", data)
+
+          # Verify checksum formula on sample
+          s_words = struct.unpack("<4I", b"\x11\x22\x33\x44"*4)
+          s_csum = struct.unpack("<I", ftr[:4])[0]
+          print("SAMPLE CSUM:", hex(s_csum))
+
+          # Try exact match for srec2bin checksum algorithm
+          c1 = (~(sum(s_words) + 16 + 0x80800000)) & 0xffffffff
+          c2 = (~sum(s_words)) & 0xffffffff
+          c3 = (0 - (sum(s_words) + 16 + 0x80800000)) & 0xffffffff
+          print("CANDIDATES:", hex(c1), hex(c2), hex(c3))
+
+          if s_csum == c1:
+              csum = (~(sum(words) + len(data) + 0x80800000)) & 0xffffffff
+          elif s_csum == c2:
+              csum = (~sum(words)) & 0xffffffff
+          else:
+              csum = (0 - (sum(words) + len(data) + 0x80800000)) & 0xffffffff
+
+          out = struct.pack("<III", magic, len(data), 0x80800000) + data + struct.pack("<I", csum) + ftr[4:]
+          open("mtd1", "wb").write(out)
+          EOF
           ls -lh mtd1
 
-      - name: Upload 1.2MB mtd1 SDRAM image artifact
+      - name: Upload 1.2MB single-block mtd1 SDRAM image artifact
         uses: actions/upload-artifact@v4
         with:
           name: fritz8040-linux-sdram-1mb
