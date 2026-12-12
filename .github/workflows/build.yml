@@ -1,4 +1,4 @@
-name: OpenWrt srec2bin SDRAM Test Fritz 8040
+name: Build Full Linux 5.10 SDRAM for Fritz Media 8040
 
 on:
   workflow_dispatch:
@@ -10,20 +10,90 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git
 
       - name: Download and compile OpenWrt srec2bin
         run: |
           FW_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "openwrt" "firmware-utils")
           git clone --depth 1 "$FW_URL" fw-utils
           SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
-          echo "Found SREC_SRC=$SREC_SRC"
           gcc -O2 "$SREC_SRC" -o ./srec2bin
-          ./srec2bin || true
 
-      - name: Build Bare-Metal Test and Pack with OpenWrt srec2bin
+      - name: Build static BusyBox (ARM)
         run: |
-          cat << 'EOF' > test.S
+          BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
+          git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
+          cd busybox-src
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" CONFIG_PREFIX=../rootfs install
+
+      - name: Create initramfs root filesystem
+        run: |
+          mkdir -p rootfs/{proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
+          cat << 'EOF' > rootfs/init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || mount -t tmpfs none /dev
+          mkdir -p /dev/pts
+          mount -t devpts devpts /dev/pts
+          hostname fritz8040
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up
+          telnetd -l /bin/sh -p 23 &
+          echo "=========================================="
+          echo "=== Fritz!Media 8040 LINUX 5.10 SHELL! ==="
+          echo "=========================================="
+          exec /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1
+          EOF
+          chmod +x rootfs/init
+          cd rootfs
+          find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
+
+      - name: Build Linux 5.10.275 zImage for TI DM6444
+        run: |
+          K_URL=$(printf "%s://%s/pub/linux/kernel/v5.x/linux-5.10.275.tar.xz" "https" "cdn.kernel.org")
+          wget -O linux.tar.xz "$K_URL"
+          tar -xf linux.tar.xz
+          cd linux-5.10.275
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+          sed -i 's/=m/=n/g' .config
+          ./scripts/config --disable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
+          ./scripts/config --disable CONFIG_OF
+          ./scripts/config --disable CONFIG_ARM_APPENDED_DTB
+          ./scripts/config --enable CONFIG_DEBUG_LL
+          ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DM644X_UART0
+          ./scripts/config --enable CONFIG_EARLY_PRINTK
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          ./scripts/config --enable CONFIG_NET
+          ./scripts/config --enable CONFIG_INET
+          ./scripts/config --enable CONFIG_TI_DAVINCI_EMAC
+          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --enable CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_VFAT_FS
+          ./scripts/config --enable CONFIG_EXT4_FS
+          ./scripts/config --disable CONFIG_FB_DAVINCI
+          ./scripts/config --disable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
+          ./scripts/config --disable CONFIG_SND_DAVINCI_SOC
+          ./scripts/config --disable CONFIG_I2C_DAVINCI
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
+
+      - name: Pack Linux zImage at 0x80800000 with OpenWrt srec2bin
+        run: |
+          cat << 'EOF' > stub.S
           .arm
           .text
           .global _start
@@ -40,44 +110,49 @@ jobs:
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
 
-              /* Fill upper 16MB of RAM (0x83000000 - 0x84000000) to overwrite TV screen */
-              ldr     r0, =0x83000000
-              ldr     r1, =0x84000000
-              ldr     r2, =0xffffffff
-          fb_loop:
-              str     r2, [r0], #4
-              cmp     r0, r1
-              blo     fb_loop
-
-              /* Print [SDRAM-OK] on UART0 (0x01c20000) */
+              /* Keep UART0 active (RTS=1, TX/RX enabled) */
               ldr     r4, =0x01c20000
               mov     r3, #0x03
               str     r3, [r4, #0x10]
               ldr     r3, =0x00006001
               str     r3, [r4, #0x30]
 
-          uart_loop:
+              /* Print [LINUX-5.10-START] on UART0 */
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
-              beq     uart_loop
+              beq     2f
           3:  ldr     r3, [r4, #0x14]
               tst     r3, #0x20
               beq     3b
               str     r2, [r4, #0x00]
               b       1b
 
+          2:  /* Set r0=0, r1=901 (MACH_TYPE_DAVINCI_EVM), r2=0 and jump to zImage */
+              mov     r0, #0
+              ldr     r1, =901
+              mov     r2, #0
+              b       zimage_start
+
           msg:
-              .asciz  "\r\n[SDRAM-OK]\r\n"
+              .asciz  "\r\n[LINUX-5.10-START]\r\n"
+              .balign 64
+          zimage_start:
           EOF
 
-          arm-linux-gnueabi-gcc -nostdlib -Wl,-Ttext=0x80800000 test.S -o test.elf
-          arm-linux-gnueabi-objcopy -O srec test.elf test.srec
-          ./srec2bin test.srec ram_test.bin
-          ls -la ram_test.bin
+          arm-linux-gnueabi-gcc -nostdlib -c stub.S -o stub.o
+          arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
+          cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-      - name: Upload ram_test.bin artifact
+          # Convert raw payload into ELF -> SREC -> srec2bin loaded at 0x80800000
+          arm-linux-gnueabi-objcopy -I binary -O elf32-littlearm -B arm \
+            --change-addresses 0x80800000 payload.bin payload.elf
+          arm-linux-gnueabi-objcopy -O srec payload.elf payload.srec
+          ./srec2bin payload.srec mtd1
+          ls -lh mtd1
+
+      - name: Upload mtd1 SDRAM image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-sdram-test
-          path: ram_test.bin
+          name: fritz8040-linux-sdram
+          path: mtd1
