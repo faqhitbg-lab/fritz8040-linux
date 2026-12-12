@@ -65,17 +65,20 @@ jobs:
           sed -i 's/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g' .config
           sed -i 's/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g' .config
 
-          # Олекотяваме ядрото под 800 KB
+          # Олекотяваме ядрото (махаме XFS, звук, USB и видео на този етап, но пазим NET/PHYLIB)
           sed -i 's/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g' .config
           sed -i 's/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g' .config
           sed -i 's/CONFIG_FB=y/# CONFIG_FB is not set/g' .config
           sed -i 's/CONFIG_MODULES=y/# CONFIG_MODULES is not set/g' .config
-          sed -i 's/CONFIG_NET=y/# CONFIG_NET is not set/g' .config
+          sed -i 's/CONFIG_XFS_FS=y/# CONFIG_XFS_FS is not set/g' .config
+          sed -i 's/CONFIG_EXT4_FS=y/# CONFIG_EXT4_FS is not set/g' .config
 
-          # Настройваме UART0 конзола (38400), earlyprintk и initramfs
+          # Настройваме UART0 конзола (38400), earlyprintk, PHYLIB и initramfs
           cat << 'EOF' >> .config
           CONFIG_ARCH_DAVINCI_DM644x=y
           CONFIG_MACH_DAVINCI_EVM=y
+          CONFIG_NET=y
+          CONFIG_PHYLIB=y
           CONFIG_BLK_DEV_INITRD=y
           CONFIG_INITRAMFS_SOURCE="../initramfs.cpio"
           CONFIG_DEBUG_KERNEL=y
@@ -135,4 +138,3 @@ jobs:
         with:
           name: fritz8040-linux-2.6.32
           path: mtd1
-
