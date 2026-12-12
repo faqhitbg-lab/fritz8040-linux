@@ -12,7 +12,7 @@ jobs:
       - name: Install build dependencies in Ubuntu 16.04
         run: |
           apt-get update
-          apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3 ca-certificates
+          apt-get install -y build-essential gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio lzma python3 ca-certificates
 
       - name: Build static ARM initramfs
         run: |
