@@ -1,4 +1,4 @@
-name: Video & UART Visual Proof Test Fritz 8040
+name: Final Visual Check via lzma2eva Fritz 8040
 
 on:
   workflow_dispatch:
@@ -10,15 +10,15 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git python3
+          sudo apt-get install -y build-essential gcc gcc-arm-linux-gnueabi git zlib1g-dev xz-utils
 
-      - name: Compile Freetz-NG tichksum-host
+      - name: Compile Freetz-NG lzma2eva
         run: |
           F_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "Freetz-NG" "freetz-ng")
           git clone --depth 1 "$F_URL" freetz-ng
-          gcc -O2 freetz-ng/make/host-tools/tichksum-host/src/*.c -o ./tichksum
+          gcc -O2 freetz-ng/make/host-tools/lzma2eva-host/src/lzma2eva.c -lz -o ./lzma2eva
 
-      - name: Build Video Framebuffer Fill + UART0 Test
+      - name: Build Framebuffer Fill Test and Pack with lzma2eva
         run: |
           cat << 'EOF' > test.S
           .arm
@@ -46,54 +46,20 @@ jobs:
               cmp     r0, r1
               blo     fb_loop
 
-              /* Configure UART0 (0x01c20000) with RTS=1 and TX/RX enabled */
-              ldr     r4, =0x01c20000
-              mov     r3, #0x03
-              str     r3, [r4, #0x10]
-              ldr     r3, =0x00006001
-              str     r3, [r4, #0x30]
-
-          uart_loop:
-              adr     r6, msg
-          1:  ldrb    r2, [r6], #1
-              cmp     r2, #0
-              beq     uart_loop
-          3:  ldr     r3, [r4, #0x14]
-              tst     r3, #0x20
-              beq     3b
-              str     r2, [r4, #0x00]
-              b       1b
-
-          msg:
-              .asciz  "\r\n[VIDEO-AND-UART-OK]\r\n"
+          halt:
+              b       halt
           EOF
 
           arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
           arm-linux-gnueabi-objcopy -O binary test.o payload.bin
 
-          python3 - << 'EOF'
-          import struct
-
-          p = open("payload.bin", "rb").read()
-          while len(p) % 4 != 0:
-              p += b"\x00"
-
-          words = struct.unpack(f"<{len(p)//4}I", p)
-          blk_csum = (~sum(words)) & 0xffffffff
-
-          # Exact 28-byte 0xfeed1281 structure + tichksum (which previously passed checksum check)
-          img = struct.pack("<I", 0xfeed1281)
-          img += struct.pack("<III", blk_csum, len(p), 0x80008000) + p
-          img += struct.pack("<III", 0, 0, 0x80008000)
-
-          open("kernel.image", "wb").write(img)
-          EOF
-
-          ./tichksum kernel.image
-          ls -la kernel.image
+          lzma --format=alone --lzma1=lc=1,lp=2,pb=2,dict=64KiB -z -c payload.bin > payload.lzma
+          ./lzma2eva 0x80008000 0x80008000 payload.lzma kernel.raw
+          dd if=kernel.raw of=kernel.image bs=256 conv=sync
+          ls -lh kernel.image
 
       - name: Upload kernel.image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-video-test
+          name: fritz8040-final-visual-check
           path: kernel.image
