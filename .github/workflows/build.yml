@@ -1,4 +1,4 @@
-name: Build Ultra-Compact Linux 5.10 SDRAM (<1.8MB) for Fritz 8040
+name: Build Single-Block srec2bin Linux 5.10 for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -11,51 +11,59 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git xz-utils
+            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git xz-utils xxd
 
-      - name: Download and compile OpenWrt srec2bin
+      - name: Download, compile & inspect OpenWrt srec2bin format
         run: |
           FW_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "openwrt" "firmware-utils")
           git clone --depth 1 "$FW_URL" fw-utils
           SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
           gcc -O2 "$SREC_SRC" -o ./srec2bin
+          cat "$SREC_SRC"
 
-      - name: Build stripped static BusyBox (ARM, ~420KB)
+      - name: Build tiny static C init shell (~20KB)
         run: |
-          BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
-          git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
-          cd busybox-src
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
-          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" -j$(nproc)
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" CONFIG_PREFIX=../rootfs install
-          arm-linux-gnueabi-strip --strip-all ../rootfs/bin/busybox
+          mkdir -p rootfs/{proc,sys,dev,mnt/usb,bin}
+          cat << 'EOF' > init.c
+          #include <stdio.h>
+          #include <unistd.h>
+          #include <sys/mount.h>
+          #include <sys/stat.h>
+          #include <fcntl.h>
 
-      - name: Create ultra-compact initramfs root filesystem
-        run: |
-          mkdir -p rootfs/{proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
-          cat << 'EOF' > rootfs/init
-          #!/bin/sh
-          mount -t proc none /proc
-          mount -t sysfs none /sys
-          mount -t devtmpfs none /dev || mount -t tmpfs none /dev
-          mkdir -p /dev/pts
-          mount -t devpts devpts /dev/pts
-          hostname fritz8040
-          ifconfig lo 127.0.0.1 up
-          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up
-          telnetd -l /bin/sh -p 23 &
-          echo "=========================================="
-          echo "=== Fritz!Media 8040 LINUX 5.10 SHELL! ==="
-          echo "=========================================="
-          exec /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1
+          int main() {
+              mount("none", "/proc", "proc", 0, "");
+              mount("none", "/sys", "sysfs", 0, "");
+              mount("none", "/dev", "devtmpfs", 0, "");
+              int fd = open("/dev/ttyS0", O_RDWR);
+              if (fd >= 0) {
+                  dup2(fd, 0);
+                  dup2(fd, 1);
+                  dup2(fd, 2);
+              }
+              printf("\n==========================================\n");
+              printf("=== Fritz!Media 8040 LINUX 5.10 ALIVE! ===\n");
+              printf("==========================================\n");
+              fflush(stdout);
+              char buf[128];
+              while (1) {
+                  printf("8040> ");
+                  fflush(stdout);
+                  if (!fgets(buf, sizeof(buf), stdin)) {
+                      sleep(1);
+                      continue;
+                  }
+                  printf("ECHO: %s", buf);
+              }
+              return 0;
+          }
           EOF
-          chmod +x rootfs/init
+          arm-linux-gnueabi-gcc -static -Os init.c -o rootfs/init
+          arm-linux-gnueabi-strip --strip-all rootfs/init
           cd rootfs
           find . -print0 | cpio --null -ov --format=newc | xz --check=crc32 -9 > ../initramfs.cpio.xz
 
-      - name: Build ultra-compact Linux 5.10.275 zImage (XZ compressed)
+      - name: Build tiny Linux 5.10.275 zImage (~1.15MB)
         run: |
           K_URL=$(printf "%s://%s/pub/linux/kernel/v5.x/linux-5.10.275.tar.xz" "https" "cdn.kernel.org")
           wget -O linux.tar.xz "$K_URL"
@@ -77,14 +85,12 @@ jobs:
           ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
-          ./scripts/config --enable CONFIG_NET
-          ./scripts/config --enable CONFIG_INET
-          ./scripts/config --enable CONFIG_TI_DAVINCI_EMAC
           ./scripts/config --enable CONFIG_USB
           ./scripts/config --enable CONFIG_USB_MUSB_HDRC
           ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
           ./scripts/config --enable CONFIG_USB_STORAGE
           ./scripts/config --enable CONFIG_VFAT_FS
+          ./scripts/config --disable CONFIG_NET
           ./scripts/config --disable CONFIG_FB_DAVINCI
           ./scripts/config --disable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
           ./scripts/config --disable CONFIG_SND_DAVINCI_SOC
@@ -92,19 +98,18 @@ jobs:
           ./scripts/config --disable CONFIG_SOUND
           ./scripts/config --disable CONFIG_DRM
           ./scripts/config --disable CONFIG_MEDIA_SUPPORT
-          ./scripts/config --disable CONFIG_WIRELESS
-          ./scripts/config --disable CONFIG_WLAN
-          ./scripts/config --disable CONFIG_BT
           ./scripts/config --disable CONFIG_MTD
           ./scripts/config --disable CONFIG_DEBUG_INFO
           ./scripts/config --disable CONFIG_KALLSYMS
           ./scripts/config --disable CONFIG_BUG
+          ./scripts/config --disable CONFIG_EXT4_FS
+          ./scripts/config --disable CONFIG_NFS_FS
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Pack Linux zImage at 0x80800000 with OpenWrt srec2bin
+      - name: Pack Linux zImage as ONE single srec2bin record at 0x80800000
         run: |
           cat << 'EOF' > stub.S
           .arm
@@ -153,14 +158,56 @@ jobs:
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-          arm-linux-gnueabi-objcopy -I binary -O elf32-littlearm -B arm \
-            --change-addresses 0x80800000 payload.bin payload.elf
-          arm-linux-gnueabi-objcopy -O srec payload.elf payload.srec
-          ./srec2bin payload.srec mtd1
+          # Generate one single S3 record line for the entire binary payload (or inspect srec2bin)
+          python3 - << 'EOF'
+          import subprocess
+
+          # First inspect how srec2bin packs a small 16-byte sample at 0x80800000
+          open("sample.srec", "w").write(
+              "S00600004844521B\n"
+              "S30980800000112233444D\n"
+              "S70580800000FA\n"
+          )
+          subprocess.run(["./srec2bin", "sample.srec", "sample.bin"], check=True)
+          sample = open("sample.bin", "rb").read()
+          print("SAMPLE HEX:", sample.hex())
+
+          # Pack entire payload.bin using the exact srec2bin structure
+          data = open("payload.bin", "rb").read()
+          while len(data) % 4 != 0:
+              data += b"\x00"
+
+          import struct
+          # Extract header (before 0x11223344) and footer (after 0x11223344) from sample
+          idx = sample.find(b"\x11\x22\x33\x44")
+          hdr = sample[:idx]
+          ftr = sample[idx+4:]
+
+          # Calculate exact checksum used by srec2bin
+          words = struct.unpack(f"<{len(data)//4}I", data)
+          csum = (~(sum(words) + len(data) + 0x80800000)) & 0xffffffff
+
+          # Rebuild header with actual length and checksum
+          # Check whether hdr is 16 bytes (magic, len, addr, csum) or 12 bytes (magic, len, addr)
+          if len(hdr) == 16:
+              # Identify checksum field position in sample
+              s_words = struct.unpack("<4I", hdr)
+              print("SAMPLE HDR WORDS:", [hex(w) for w in s_words])
+              out = struct.pack("<IIII", s_words[0], len(data), 0x80800000, csum) + data + ftr
+          else:
+              s_words = struct.unpack("<3I", hdr)
+              print("SAMPLE HDR WORDS:", [hex(w) for w in s_words])
+              # Checksum is at start of footer
+              f_words = struct.unpack(f"<{len(ftr)//4}I", ftr)
+              print("SAMPLE FTR WORDS:", [hex(w) for w in f_words])
+              out = struct.pack("<III", s_words[0], len(data), 0x80800000) + data + struct.pack("<I", csum) + ftr[4:]
+
+          open("mtd1", "wb").write(out)
+          EOF
           ls -lh mtd1
 
-      - name: Upload ultra-compact mtd1 SDRAM image artifact
+      - name: Upload single-record mtd1 SDRAM image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-sdram-mini
+          name: fritz8040-linux-sdram-single
           path: mtd1
