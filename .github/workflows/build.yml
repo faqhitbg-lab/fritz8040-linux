@@ -14,12 +14,11 @@ jobs:
 
       - name: Download and compile OpenWrt srec2bin
         run: |
-          OW_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "openwrt" "openwrt")
-          git clone --depth 1 --filter=blob:none --sparse "$OW_URL" openwrt-src
-          cd openwrt-src
-          git sparse-checkout set tools/firmware-utils/src
-          gcc -O2 tools/firmware-utils/src/srec2bin.c -o ../srec2bin
-          cd ..
+          FW_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "openwrt" "firmware-utils")
+          git clone --depth 1 "$FW_URL" fw-utils
+          SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
+          echo "Found SREC_SRC=$SREC_SRC"
+          gcc -O2 "$SREC_SRC" -o ./srec2bin
           ./srec2bin || true
 
       - name: Build Bare-Metal Test and Pack with OpenWrt srec2bin
@@ -72,7 +71,6 @@ jobs:
               .asciz  "\r\n[SDRAM-OK]\r\n"
           EOF
 
-          # Link at 0x80800000 (safely above EVA's firstfreeaddress 0x806DA820)
           arm-linux-gnueabi-gcc -nostdlib -Wl,-Ttext=0x80800000 test.S -o test.elf
           arm-linux-gnueabi-objcopy -O srec test.elf test.srec
           ./srec2bin test.srec ram_test.bin
