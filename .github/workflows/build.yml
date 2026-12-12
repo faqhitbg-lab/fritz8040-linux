@@ -89,7 +89,7 @@ jobs:
           cp arch/arm/boot/zImage /work/zImage
           cd /work
 
-          # 3. Stub с директно .incbin "zImage" (100% точен адрес, без застъпване)
+          # 3. Stub с директно .incbin "zImage" и точен размер (без adr към края)
           cat << "EOF" > stub.S
           .syntax unified
           .arm
@@ -123,13 +123,13 @@ jobs:
               b 1b
 
           3:  adr r6, kernel_start
-              adr r7, kernel_end
+              ldr r7, =(kernel_end - kernel_start)
               ldr r8, =0x81000000
           copy_loop:
               ldr r9, [r6], #4
               str r9, [r8], #4
-              cmp r6, r7
-              blo copy_loop
+              subs r7, r7, #4
+              bhi copy_loop
 
               mov r0, #0
               ldr r1, =901
@@ -195,4 +195,3 @@ jobs:
         with:
           name: fritz8040-linux-2.6.32-flsh
           path: mtd1
-
