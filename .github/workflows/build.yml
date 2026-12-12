@@ -46,8 +46,9 @@ jobs:
           tar -xf linux-2.6.32.71.tar.xz
           cd linux-2.6.32.71
 
-          # В Ubuntu 16.04 компилаторът е GCC 5.4 — копираме compiler-gcc4.h като compiler-gcc5.h
+          # Поправки за Ubuntu 16.04 (GCC 5.4 и Perl 5.22)
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h
+          sed -i 's/defined(@val)/@val/g' kernel/timeconst.pl
 
           export ARCH=arm
           export CROSS_COMPILE=arm-linux-gnueabi-
@@ -87,7 +88,7 @@ jobs:
           EOF
 
           yes "" | make oldconfig
-          make -j$(nproc) zImage
+          make -j$(nproc) zImage || make -j1 zImage
 
       - name: Pack zImage into working AVM EVA LZMA format (0xfeed1281 + 0x5a44)
         run: |
