@@ -45,15 +45,10 @@ jobs:
           tar -xf linux-2.6.32.71.tar.xz
           cd linux-2.6.32.71
 
-          # Поправка за GCC 15 в старото 2.6 ядро
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h || true
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc11.h || true
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc12.h || true
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc13.h || true
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc14.h || true
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc15.h || true
-
-          # Поправка за multiple definition на yylloc в dtc при GCC 10+
+          # Поправки за компилация на Linux 2.6.32 с GCC 15
+          for v in 5 6 7 8 9 10 11 12 13 14 15; do
+            cp include/linux/compiler-gcc4.h include/linux/compiler-gcc${v}.h || true
+          done
           sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' scripts/dtc/dtc-lexer.lex.c_shipped || true
 
           export ARCH=arm
@@ -61,33 +56,40 @@ jobs:
 
           make davinci_all_defconfig
 
-          # Оставяме САМО TI DaVinci DM644x (TMS320DM6444), махаме DM355/DM365/DM646x
-          ./scripts/config --enable CONFIG_ARCH_DAVINCI_DM644x
-          ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
-          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM355
-          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM365
-          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM646x
+          # Изключваме всички други DaVinci платки, оставяме САМО DM644x EVM
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/g' .config
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/g' .config
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/g' .config
+          sed -i 's/CONFIG_MACH_DAVINCI_DM6467_EVM=y/# CONFIG_MACH_DAVINCI_DM6467_EVM is not set/g' .config
+          sed -i 's/CONFIG_MACH_DAVINCI_DM355_EVM=y/# CONFIG_MACH_DAVINCI_DM355_EVM is not set/g' .config
+          sed -i 's/CONFIG_MACH_DAVINCI_DM365_EVM=y/# CONFIG_MACH_DAVINCI_DM365_EVM is not set/g' .config
+          sed -i 's/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g' .config
+          sed -i 's/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g' .config
 
-          # Конзола на UART0 (38400), earlyprintk и вграден initramfs
-          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
-          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio"
-          ./scripts/config --enable CONFIG_DEBUG_KERNEL
-          ./scripts/config --enable CONFIG_DEBUG_LL
-          ./scripts/config --enable CONFIG_EARLY_PRINTK
-          ./scripts/config --enable CONFIG_SERIAL_8250
-          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M"
-          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          # Олекотяваме излишните подсистеми за минимален размер (~750 KB)
+          sed -i 's/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g' .config
+          sed -i 's/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g' .config
+          sed -i 's/CONFIG_FB=y/# CONFIG_FB is not set/g' .config
+          sed -i 's/CONFIG_MODULES=y/# CONFIG_MODULES is not set/g' .config
+          sed -i 's/CONFIG_NET=y/# CONFIG_NET is not set/g' .config
 
-          # Олекотяваме ядрото под 800 KB
-          ./scripts/config --disable CONFIG_SOUND
-          ./scripts/config --disable CONFIG_USB_SUPPORT
-          ./scripts/config --disable CONFIG_FB
-          ./scripts/config --disable CONFIG_MODULES
-          ./scripts/config --disable CONFIG_NET
+          # Настройваме UART0 конзола (38400), earlyprintk и initramfs
+          cat << 'EOF' >> .config
+          CONFIG_ARCH_DAVINCI_DM644x=y
+          CONFIG_MACH_DAVINCI_EVM=y
+          CONFIG_BLK_DEV_INITRD=y
+          CONFIG_INITRAMFS_SOURCE="../initramfs.cpio"
+          CONFIG_DEBUG_KERNEL=y
+          CONFIG_DEBUG_LL=y
+          CONFIG_EARLY_PRINTK=y
+          CONFIG_SERIAL_8250=y
+          CONFIG_SERIAL_8250_CONSOLE=y
+          CONFIG_CMDLINE="console=ttyS0,38400n8 earlyprintk mem=64M"
+          CONFIG_CMDLINE_FORCE=y
+          EOF
 
           yes "" | make oldconfig
-          make -j$(nproc) zImage KCFLAGS="-std=gnu89 -Wno-error -fcommon -fno-PIE"
+          make -j$(nproc) zImage KCFLAGS="-std=gnu89 -fgnu89-inline -Wno-error -fcommon -fno-PIE"
 
       - name: Pack zImage into working AVM EVA LZMA format (0xfeed1281 + 0x5a44)
         run: |
@@ -134,4 +136,3 @@ jobs:
         with:
           name: fritz8040-linux-2.6.32
           path: mtd1
-
