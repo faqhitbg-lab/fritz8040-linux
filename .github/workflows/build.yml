@@ -20,37 +20,17 @@ jobs:
           SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
           gcc -O2 "$SREC_SRC" -o ./srec2bin
 
-      - name: Build minimal static BusyBox (ARM, ~250KB)
+      - name: Build stripped static BusyBox (ARM, ~420KB)
         run: |
           BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
           git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
           cd busybox-src
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
-          python3 - << 'EOF'
-          keep = {
-              "CONFIG_STATIC", "CONFIG_ASH", "CONFIG_SH_IS_ASH",
-              "CONFIG_FEATURE_SH_STANDALONE", "CONFIG_ECHO", "CONFIG_CAT",
-              "CONFIG_LS", "CONFIG_CP", "CONFIG_MV", "CONFIG_RM", "CONFIG_MKDIR",
-              "CONFIG_MOUNT", "CONFIG_UMOUNT", "CONFIG_PS", "CONFIG_KILL",
-              "CONFIG_DMESG", "CONFIG_IFCONFIG", "CONFIG_FEATURE_IFCONFIG_STATUS",
-              "CONFIG_PING", "CONFIG_TELNETD", "CONFIG_FEATURE_TELNETD_STANDALONE",
-              "CONFIG_SLEEP", "CONFIG_SYNC", "CONFIG_REBOOT", "CONFIG_HALT"
-          }
-          lines = open(".config").readlines()
-          out = []
-          for l in lines:
-              if l.startswith("CONFIG_") and "=y" in l:
-                  sym = l.split("=")[0]
-                  if sym not in keep and not sym.startswith("CONFIG_FEATURE_"):
-                      out.append(f"# {sym} is not set\n")
-                      continue
-              out.append(l)
-          open(".config", "w").writelines(out)
-          EOF
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" CONFIG_PREFIX=../rootfs install
+          arm-linux-gnueabi-strip --strip-all ../rootfs/bin/busybox
 
       - name: Create ultra-compact initramfs root filesystem
         run: |
@@ -118,6 +98,7 @@ jobs:
           ./scripts/config --disable CONFIG_MTD
           ./scripts/config --disable CONFIG_DEBUG_INFO
           ./scripts/config --disable CONFIG_KALLSYMS
+          ./scripts/config --disable CONFIG_BUG
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
