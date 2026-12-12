@@ -1,4 +1,4 @@
-name: Build Single-Block srec2bin Linux 5.10 for Fritz 8040
+name: Build 1.2MB Linux 5.10 SDRAM (srec2bin) for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -11,15 +11,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git xz-utils xxd
+            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git xz-utils
 
-      - name: Download, compile & inspect OpenWrt srec2bin format
+      - name: Download and compile OpenWrt srec2bin
         run: |
           FW_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "openwrt" "firmware-utils")
           git clone --depth 1 "$FW_URL" fw-utils
           SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
           gcc -O2 "$SREC_SRC" -o ./srec2bin
-          cat "$SREC_SRC"
 
       - name: Build tiny static C init shell (~20KB)
         run: |
@@ -109,7 +108,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Pack Linux zImage as ONE single srec2bin record at 0x80800000
+      - name: Pack Linux zImage at 0x80800000 with OpenWrt srec2bin
         run: |
           cat << 'EOF' > stub.S
           .arm
@@ -158,56 +157,14 @@ jobs:
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-          # Generate one single S3 record line for the entire binary payload (or inspect srec2bin)
-          python3 - << 'EOF'
-          import subprocess
-
-          # First inspect how srec2bin packs a small 16-byte sample at 0x80800000
-          open("sample.srec", "w").write(
-              "S00600004844521B\n"
-              "S30980800000112233444D\n"
-              "S70580800000FA\n"
-          )
-          subprocess.run(["./srec2bin", "sample.srec", "sample.bin"], check=True)
-          sample = open("sample.bin", "rb").read()
-          print("SAMPLE HEX:", sample.hex())
-
-          # Pack entire payload.bin using the exact srec2bin structure
-          data = open("payload.bin", "rb").read()
-          while len(data) % 4 != 0:
-              data += b"\x00"
-
-          import struct
-          # Extract header (before 0x11223344) and footer (after 0x11223344) from sample
-          idx = sample.find(b"\x11\x22\x33\x44")
-          hdr = sample[:idx]
-          ftr = sample[idx+4:]
-
-          # Calculate exact checksum used by srec2bin
-          words = struct.unpack(f"<{len(data)//4}I", data)
-          csum = (~(sum(words) + len(data) + 0x80800000)) & 0xffffffff
-
-          # Rebuild header with actual length and checksum
-          # Check whether hdr is 16 bytes (magic, len, addr, csum) or 12 bytes (magic, len, addr)
-          if len(hdr) == 16:
-              # Identify checksum field position in sample
-              s_words = struct.unpack("<4I", hdr)
-              print("SAMPLE HDR WORDS:", [hex(w) for w in s_words])
-              out = struct.pack("<IIII", s_words[0], len(data), 0x80800000, csum) + data + ftr
-          else:
-              s_words = struct.unpack("<3I", hdr)
-              print("SAMPLE HDR WORDS:", [hex(w) for w in s_words])
-              # Checksum is at start of footer
-              f_words = struct.unpack(f"<{len(ftr)//4}I", ftr)
-              print("SAMPLE FTR WORDS:", [hex(w) for w in f_words])
-              out = struct.pack("<III", s_words[0], len(data), 0x80800000) + data + struct.pack("<I", csum) + ftr[4:]
-
-          open("mtd1", "wb").write(out)
-          EOF
+          arm-linux-gnueabi-objcopy -I binary -O elf32-littlearm -B arm \
+            --change-addresses 0x80800000 payload.bin payload.elf
+          arm-linux-gnueabi-objcopy -O srec --srec-len=255 payload.elf payload.srec
+          ./srec2bin payload.srec mtd1
           ls -lh mtd1
 
-      - name: Upload single-record mtd1 SDRAM image artifact
+      - name: Upload 1.2MB mtd1 SDRAM image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-sdram-single
+          name: fritz8040-linux-sdram-1mb
           path: mtd1
