@@ -89,12 +89,14 @@ jobs:
           cp arch/arm/boot/zImage /work/zImage
           cd /work
 
-          # 3. Stub с директно .incbin "zImage" и точен размер (без adr към края)
+          # 3. Stub с директно .incbin "zImage" и .equ KSIZE
           cat << "EOF" > stub.S
           .syntax unified
           .arm
           .text
           .global _start
+
+          .equ KSIZE, kernel_end - kernel_start
 
           _start:
               msr cpsr_c, #0xd3
@@ -123,7 +125,7 @@ jobs:
               b 1b
 
           3:  adr r6, kernel_start
-              ldr r7, =(kernel_end - kernel_start)
+              ldr r7, =KSIZE
               ldr r8, =0x81000000
           copy_loop:
               ldr r9, [r6], #4
