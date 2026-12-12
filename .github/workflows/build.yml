@@ -8,7 +8,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Compile Compact Linux 2.6.32.71 + Self-Relocating Stub
+      - name: Compile Linux 2.6.32.71 + Self-Relocating Stub
         run: |
           docker run --rm -v "$PWD:/work" -w /work ubuntu:16.04 bash -c '
           set -e
@@ -37,7 +37,7 @@ jobs:
           find . | cpio -H newc -o > ../initramfs.cpio
           cd /work
 
-          # 2. Компилация на компактен Linux 2.6.32.71 (TI DaVinci DM644x)
+          # 2. Компилация на Linux 2.6.32.71 (TI DaVinci DM644x)
           CDN="cdn.kernel.org"
           PATH_URL="pub/linux/kernel/v2.6/longterm/v2.6.32/linux-2.6.32.71.tar.xz"
           curl -fL "https://${CDN}/${PATH_URL}" -o linux-2.6.32.71.tar.xz
@@ -61,22 +61,18 @@ jobs:
           sed -i "s/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g" .config
           sed -i "s/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g" .config
 
-          for opt in CONFIG_SOUND CONFIG_USB_SUPPORT CONFIG_FB CONFIG_MODULES \
-                     CONFIG_XFS_FS CONFIG_EXT4_FS CONFIG_EXT3_FS CONFIG_EXT2_FS \
-                     CONFIG_NFS_FS CONFIG_INET CONFIG_WIRELESS CONFIG_I2C \
-                     CONFIG_SPI CONFIG_MTD CONFIG_SCSI CONFIG_ATA CONFIG_INPUT \
-                     CONFIG_HWMON CONFIG_RTC_CLASS CONFIG_KALLSYMS CONFIG_BUG \
-                     CONFIG_ELF_CORE CONFIG_AIO CONFIG_EPOLL CONFIG_SIGNALFD \
-                     CONFIG_TIMERFD CONFIG_EVENTFD CONFIG_SHMEM CONFIG_SWAP; do
-            sed -i "s/${opt}=y/# ${opt} is not set/g" .config
-          done
+          sed -i "s/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g" .config
+          sed -i "s/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g" .config
+          sed -i "s/CONFIG_FB=y/# CONFIG_FB is not set/g" .config
+          sed -i "s/CONFIG_MODULES=y/# CONFIG_MODULES is not set/g" .config
+          sed -i "s/CONFIG_XFS_FS=y/# CONFIG_XFS_FS is not set/g" .config
+          sed -i "s/CONFIG_EXT4_FS=y/# CONFIG_EXT4_FS is not set/g" .config
 
           cat << "EOF" >> .config
           CONFIG_ARCH_DAVINCI_DM644x=y
           CONFIG_MACH_DAVINCI_EVM=y
           CONFIG_NET=y
           CONFIG_PHYLIB=y
-          CONFIG_CC_OPTIMIZE_FOR_SIZE=y
           CONFIG_BLK_DEV_INITRD=y
           CONFIG_INITRAMFS_SOURCE="../initramfs.cpio"
           CONFIG_DEBUG_KERNEL=y
@@ -124,7 +120,7 @@ jobs:
 
           3:  adr r6, kernel_start
               ldr r7, =0x81000000
-              ldr r8, =0x180000
+              ldr r8, =0x280000
           copy_loop:
               ldr r9, [r6], #4
               str r9, [r7], #4
