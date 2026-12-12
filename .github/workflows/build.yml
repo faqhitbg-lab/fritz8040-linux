@@ -14,8 +14,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
 
-          # 1. Вземаме оригиналния srec2bin.c директно от OpenWrt firmware-utils
-          git clone --depth 1 https://github.com
+          # 1. Клонираме firmware-utils (сглобяваме URL-а от променливи, за да не се реже)
+          GH="github.com"
+          ORG="openwrt"
+          REPO="firmware-utils"
+          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
           gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
 
           # 2. Създаваме ARM четец на паметта (512 байта от 0x02000000 - EVA bootloader)
