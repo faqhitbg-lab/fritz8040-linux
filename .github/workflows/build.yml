@@ -1,4 +1,4 @@
-name: Build Single-Block 0xfeedfa42 Linux 5.10 for Fritz 8040
+name: Build Fixed Cache-Clean Linux 5.10 SDRAM for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -108,7 +108,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" HOSTCFLAGS="-std=gnu11" -j$(nproc) zImage
 
-      - name: Pack Linux zImage as ONE single 0xfeedfa42 record at 0x80800000
+      - name: Pack Linux zImage with Proper ARM926EJ-S D-Cache Clean
         run: |
           cat << 'EOF' > stub.S
           .arm
@@ -117,21 +117,30 @@ jobs:
           _start:
               msr     cpsr_c, #0xd3
 
+              /* ARM926EJ-S Proper Test & Clean D-Cache loop (flushes cached FTP upload to RAM!) */
+          clean_dcache:
+              mrc     p15, 0, r15, c7, c10, 3
+              bne     clean_dcache
+
               mov     r0, #0
-              mcr     p15, 0, r0, c7, c10, 4
-              mcr     p15, 0, r0, c7, c7, 0
-              mcr     p15, 0, r0, c8, c7, 0
+              mcr     p15, 0, r0, c7, c10, 4   /* Drain Write Buffer */
+              mcr     p15, 0, r0, c7, c5, 0    /* Invalidate I-Cache ONLY (never wipe D-Cache!) */
+              mcr     p15, 0, r0, c8, c7, 0    /* Invalidate TLB */
+
+              /* Now safely disable MMU and Caches */
               mrc     p15, 0, r0, c1, c0, 0
               bic     r0, r0, #0x1000
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
 
+              /* Keep UART0 active (RTS=1, TX/RX enabled) */
               ldr     r4, =0x01c20000
               mov     r3, #0x03
               str     r3, [r4, #0x10]
               ldr     r3, =0x00006001
               str     r3, [r4, #0x30]
 
+              /* Print [LINUX-5.10-START] on UART0 */
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
@@ -157,7 +166,6 @@ jobs:
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-          # Build valid 16-byte S3 record using objcopy on a 16-byte binary so checksum is 100% exact
           python3 -c 'open("tiny.bin","wb").write(b"\x11\x22\x33\x44"*4)'
           arm-linux-gnueabi-objcopy -I binary -O srec --change-addresses 0x80800000 tiny.bin sample.srec
           ./srec2bin sample.srec sample.bin
@@ -166,35 +174,20 @@ jobs:
           import struct
 
           sample = open("sample.bin", "rb").read()
-          print("SAMPLE LEN:", len(sample), "HEX:", sample.hex())
-
           data = open("payload.bin", "rb").read()
           while len(data) % 4 != 0:
               data += b"\x00"
 
           idx = sample.find(b"\x11\x22\x33\x44"*4)
-          hdr = sample[:idx]
           ftr = sample[idx+16:]
-
-          # Inspect header and footer words from srec2bin
-          print("HDR LEN:", len(hdr), "FTR LEN:", len(ftr))
-          # Standard srec2bin format:
-          # Header: magic(4) [0xfeedfa42]
-          # Record: length(4), load_addr(4), data(length), checksum(4)
-          # End record: length=0(4), exec_addr(4)
           magic = struct.unpack("<I", sample[:4])[0]
           words = struct.unpack(f"<{len(data)//4}I", data)
 
-          # Verify checksum formula on sample
           s_words = struct.unpack("<4I", b"\x11\x22\x33\x44"*4)
           s_csum = struct.unpack("<I", ftr[:4])[0]
-          print("SAMPLE CSUM:", hex(s_csum))
 
-          # Try exact match for srec2bin checksum algorithm
           c1 = (~(sum(s_words) + 16 + 0x80800000)) & 0xffffffff
           c2 = (~sum(s_words)) & 0xffffffff
-          c3 = (0 - (sum(s_words) + 16 + 0x80800000)) & 0xffffffff
-          print("CANDIDATES:", hex(c1), hex(c2), hex(c3))
 
           if s_csum == c1:
               csum = (~(sum(words) + len(data) + 0x80800000)) & 0xffffffff
@@ -208,8 +201,8 @@ jobs:
           EOF
           ls -lh mtd1
 
-      - name: Upload 1.2MB single-block mtd1 SDRAM image artifact
+      - name: Upload fixed mtd1 SDRAM image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-sdram-1mb
+          name: fritz8040-linux-sdram-fixed
           path: mtd1
