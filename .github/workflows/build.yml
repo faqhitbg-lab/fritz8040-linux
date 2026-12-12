@@ -1,4 +1,4 @@
-name: Build Compact Linux 5.10 SDRAM (<2MB) for Fritz 8040
+name: Build Compact Linux 5.10 SDRAM (<2.5MB) for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -25,37 +25,10 @@ jobs:
           BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
           git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
           cd busybox-src
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
-          cat << 'EOF' >> .config
-          CONFIG_STATIC=y
-          CONFIG_SHOW_USAGE=y
-          CONFIG_FEATURE_VERBOSE_USAGE=y
-          CONFIG_ASH=y
-          CONFIG_SH_IS_ASH=y
-          CONFIG_FEATURE_SH_STANDALONE=y
-          CONFIG_ECHO=y
-          CONFIG_CAT=y
-          CONFIG_LS=y
-          CONFIG_CP=y
-          CONFIG_MV=y
-          CONFIG_RM=y
-          CONFIG_MKDIR=y
-          CONFIG_MOUNT=y
-          CONFIG_UMOUNT=y
-          CONFIG_PS=y
-          CONFIG_KILL=y
-          CONFIG_DMESG=y
-          CONFIG_IFCONFIG=y
-          CONFIG_FEATURE_IFCONFIG_STATUS=y
-          CONFIG_PING=y
-          CONFIG_TELNETD=y
-          CONFIG_FEATURE_TELNETD_STANDALONE=y
-          CONFIG_SLEEP=y
-          CONFIG_SYNC=y
-          CONFIG_REBOOT=y
-          CONFIG_HALT=y
-          EOF
-          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          sed -i 's/CONFIG_FEATURE_VI_REGEX_SEARCH=y/# CONFIG_FEATURE_VI_REGEX_SEARCH is not set/' .config
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" CONFIG_PREFIX=../rootfs install
 
