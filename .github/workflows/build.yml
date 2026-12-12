@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  compile:
     runs-on: ubuntu-latest
     container: ubuntu:16.04
     steps:
@@ -46,7 +46,6 @@ jobs:
           tar -xf linux-2.6.32.71.tar.xz
           cd linux-2.6.32.71
 
-          # Поправки за Ubuntu 16.04 (GCC 5.4 и Perl 5.22)
           cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h
           sed -i 's/defined(@val)/@val/g' kernel/timeconst.pl
 
@@ -133,6 +132,10 @@ jobs:
           print("Created mtd1: %d bytes (uncompressed zImage: %d bytes)" % (len(eva_img), len(raw)))
           EOF
 
+  upload:
+    needs: compile
+    runs-on: ubuntu-latest
+    steps:
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
