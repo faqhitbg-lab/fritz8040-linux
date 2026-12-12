@@ -1,4 +1,4 @@
-name: Test Working 0xfeedfa42 Format in Flash (mtd1)
+name: Dump EVA Bootloader Header via Working SDRAM Format
 
 on:
   push:
@@ -8,12 +8,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Build 0xfeedfa42 Flash Test (10 seconds)
+      - name: Build 256-byte SDRAM Memory Dumper
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi python3
 
-          cat << 'EOF' > stub.S
+          cat << 'EOF' > dump.S
           .syntax unified
           .arm
           .text
@@ -32,36 +32,80 @@ jobs:
               nop
 
               ldr r4, =0x01c20000
-          loop:
-              adr r5, msg
-          1:  ldrb r1, [r5], #1
-              cmp r1, #0
-              beq delay
-          2:  ldr r2, [r4, #0x14]
-              tst r2, #0x20
-              beq 2b
-              str r1, [r4]
-              b 1b
+              adr r5, msg_start
+              bl print_str
 
-          delay:
-              ldr r3, =0x200000
-          3:  subs r3, r3, #1
-              bne 3b
-              b loop
+              /* Четем 512 байта (0x200) от адрес 0x02000000 (EVA bootloader) */
+              ldr r6, =0x02000000
+              ldr r7, =0x02000200
+          dump_loop:
+              ldrb r8, [r6], #1
+
+              /* Горен нибъл (4 бита) */
+              lsr r1, r8, #4
+              bl put_hex_nibble
+
+              /* Долен нибъл (4 бита) */
+              and r1, r8, #0x0f
+              bl put_hex_nibble
+
+              /* Интервал след всеки байт */
+              mov r1, #0x20
+              bl put_char
+
+              /* Нов ред на всеки 16 байта */
+              tst r6, #0x0f
+              bne no_nl
+              mov r1, #0x0d
+              bl put_char
+              mov r1, #0x0a
+              bl put_char
+          no_nl:
+              cmp r6, r7
+              blo dump_loop
+
+              adr r5, msg_end
+              bl print_str
+
+          halt:
+              b halt
+
+          put_hex_nibble:
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+          put_char:
+              ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq put_char
+              str r1, [r4]
+              bx lr
+
+          print_str:
+              ldrb r1, [r5], #1
+              cmp r1, #0
+              bxeq lr
+          1:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 1b
+              str r1, [r4]
+              b print_str
 
           .ltorg
-          msg:
-              .asciz "\r\n[FLSH-0xFEEDFA42-OK]\r\n"
+          msg_start:
+              .asciz "\r\n[DUMP-START]\r\n"
+          msg_end:
+              .asciz "\r\n[DUMP-END]\r\n"
           .balign 4
           EOF
 
-          arm-none-eabi-as -march=armv5te stub.S -o stub.o
-          arm-none-eabi-objcopy -O binary stub.o stub.bin
+          arm-none-eabi-as -march=armv5te dump.S -o dump.o
+          arm-none-eabi-objcopy -O binary dump.o dump.bin
 
           python3 - << 'EOF'
           import struct
 
-          with open("stub.bin", "rb") as f:
+          with open("dump.bin", "rb") as f:
               code = f.read()
 
           while len(code) % 4 != 0:
@@ -69,37 +113,20 @@ jobs:
 
           load_addr = 0x80008000
 
-          # 1:1 структурата на работещия файл (0xfeedfa42)
+          # 1:1 структурата на работещия [SDRAM-OK] файл (0xfeedfa42)
           note20 = struct.pack("<III", 4, 4, 3) + b"GNU\x00" + b"\xe2\x67\xd7\x5f"
           record = struct.pack("<II", len(code), load_addr) + code + struct.pack("<III", 0, load_addr, 0x80000000)
           header = struct.pack("<IIII", 0xfeedfa42, 0x24, len(record), 0)
 
-          body = header + note20 + record
-
-          # Подравняваме до 256 байта (оставяйки 8 байта накрая за TI tichksum "#RCC" + CRC32)
-          pad_len = (256 - ((len(body) + 8) % 256)) % 256
-          padded = body + (b"\x00" * pad_len)
-
-          # TI tichksum (полином 0xedb88320 без крайно инвертиране, както при AVM flash образите)
-          crc = 0xffffffff
-          for b in padded:
-              crc ^= b
-              for _ in range(8):
-                  if crc & 1:
-                      crc = (crc >> 1) ^ 0xedb88320
-                  else:
-                      crc >>= 1
-
-          tichksum = struct.pack("<II", 0x43435223, crc & 0xffffffff)
-
+          out_data = header + note20 + record
           with open("mtd1", "wb") as out:
-              out.write(padded + tichksum)
+              out.write(out_data)
 
-          print("Created mtd1: %d bytes" % (len(padded) + 8))
+          print("Created SDRAM dumper mtd1: %d bytes" % len(out_data))
           EOF
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-flsh-test
+          name: fritz8040-sdram-dumper
           path: mtd1
