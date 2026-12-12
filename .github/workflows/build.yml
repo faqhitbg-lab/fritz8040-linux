@@ -1,4 +1,4 @@
-name: Build Full Linux 5.10 SDRAM for Fritz Media 8040
+name: Build Compact Linux 5.10 SDRAM (<2MB) for Fritz 8040
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git
+            libncurses-dev gcc-arm-linux-gnueabi cpio wget python3 git xz-utils
 
       - name: Download and compile OpenWrt srec2bin
         run: |
@@ -20,18 +20,46 @@ jobs:
           SREC_SRC=$(find fw-utils -iname "*srec2bin*.c" | head -n 1)
           gcc -O2 "$SREC_SRC" -o ./srec2bin
 
-      - name: Build static BusyBox (ARM)
+      - name: Build compact static BusyBox (ARM)
         run: |
           BB_URL=$(printf "%s://%s/%s/%s.git" "https" "github.com" "mirror" "busybox")
           git clone --depth 1 --branch 1_36_1 "$BB_URL" busybox-src
           cd busybox-src
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
-          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" -j$(nproc)
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11" CONFIG_PREFIX=../rootfs install
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
+          cat << 'EOF' >> .config
+          CONFIG_STATIC=y
+          CONFIG_SHOW_USAGE=y
+          CONFIG_FEATURE_VERBOSE_USAGE=y
+          CONFIG_ASH=y
+          CONFIG_SH_IS_ASH=y
+          CONFIG_FEATURE_SH_STANDALONE=y
+          CONFIG_ECHO=y
+          CONFIG_CAT=y
+          CONFIG_LS=y
+          CONFIG_CP=y
+          CONFIG_MV=y
+          CONFIG_RM=y
+          CONFIG_MKDIR=y
+          CONFIG_MOUNT=y
+          CONFIG_UMOUNT=y
+          CONFIG_PS=y
+          CONFIG_KILL=y
+          CONFIG_DMESG=y
+          CONFIG_IFCONFIG=y
+          CONFIG_FEATURE_IFCONFIG_STATUS=y
+          CONFIG_PING=y
+          CONFIG_TELNETD=y
+          CONFIG_FEATURE_TELNETD_STANDALONE=y
+          CONFIG_SLEEP=y
+          CONFIG_SYNC=y
+          CONFIG_REBOOT=y
+          CONFIG_HALT=y
+          EOF
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CFLAGS="-std=gnu11 -Os" CONFIG_PREFIX=../rootfs install
 
-      - name: Create initramfs root filesystem
+      - name: Create compact initramfs root filesystem
         run: |
           mkdir -p rootfs/{proc,sys,dev,etc/init.d,mnt/usb,tmp,root}
           cat << 'EOF' > rootfs/init
@@ -52,9 +80,9 @@ jobs:
           EOF
           chmod +x rootfs/init
           cd rootfs
-          find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
+          find . -print0 | cpio --null -ov --format=newc | xz --check=crc32 -9 > ../initramfs.cpio.xz
 
-      - name: Build Linux 5.10.275 zImage for TI DM6444
+      - name: Build compact Linux 5.10.275 zImage (XZ compressed)
         run: |
           K_URL=$(printf "%s://%s/pub/linux/kernel/v5.x/linux-5.10.275.tar.xz" "https" "cdn.kernel.org")
           wget -O linux.tar.xz "$K_URL"
@@ -63,8 +91,11 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
           sed -i 's/=m/=n/g' .config
           ./scripts/config --disable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_KERNEL_XZ
+          ./scripts/config --enable CONFIG_RD_XZ
+          ./scripts/config --enable CONFIG_CC_OPTIMIZE_FOR_SIZE
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
-          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.xz"
           ./scripts/config --enable CONFIG_MACH_DAVINCI_EVM
           ./scripts/config --disable CONFIG_OF
           ./scripts/config --disable CONFIG_ARM_APPENDED_DTB
@@ -81,11 +112,17 @@ jobs:
           ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
           ./scripts/config --enable CONFIG_USB_STORAGE
           ./scripts/config --enable CONFIG_VFAT_FS
-          ./scripts/config --enable CONFIG_EXT4_FS
           ./scripts/config --disable CONFIG_FB_DAVINCI
           ./scripts/config --disable CONFIG_VIDEO_DAVINCI_VPBE_DISPLAY
           ./scripts/config --disable CONFIG_SND_DAVINCI_SOC
           ./scripts/config --disable CONFIG_I2C_DAVINCI
+          ./scripts/config --disable CONFIG_SOUND
+          ./scripts/config --disable CONFIG_DRM
+          ./scripts/config --disable CONFIG_MEDIA_SUPPORT
+          ./scripts/config --disable CONFIG_WIRELESS
+          ./scripts/config --disable CONFIG_WLAN
+          ./scripts/config --disable CONFIG_BT
+          ./scripts/config --disable CONFIG_MTD
           ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlyprintk mem=64M init=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
@@ -100,7 +137,6 @@ jobs:
           _start:
               msr     cpsr_c, #0xd3
 
-              /* Clean D-Cache, Invalidate I-Cache, Disable MMU & Caches */
               mov     r0, #0
               mcr     p15, 0, r0, c7, c10, 4
               mcr     p15, 0, r0, c7, c7, 0
@@ -110,14 +146,12 @@ jobs:
               bic     r0, r0, #0x0005
               mcr     p15, 0, r0, c1, c0, 0
 
-              /* Keep UART0 active (RTS=1, TX/RX enabled) */
               ldr     r4, =0x01c20000
               mov     r3, #0x03
               str     r3, [r4, #0x10]
               ldr     r3, =0x00006001
               str     r3, [r4, #0x30]
 
-              /* Print [LINUX-5.10-START] on UART0 */
               adr     r6, msg
           1:  ldrb    r2, [r6], #1
               cmp     r2, #0
@@ -128,8 +162,7 @@ jobs:
               str     r2, [r4, #0x00]
               b       1b
 
-          2:  /* Set r0=0, r1=901 (MACH_TYPE_DAVINCI_EVM), r2=0 and jump to zImage */
-              mov     r0, #0
+          2:  mov     r0, #0
               ldr     r1, =901
               mov     r2, #0
               b       zimage_start
@@ -144,15 +177,14 @@ jobs:
           arm-linux-gnueabi-objcopy -O binary stub.o stub.bin
           cat stub.bin linux-5.10.275/arch/arm/boot/zImage > payload.bin
 
-          # Convert raw payload into ELF -> SREC -> srec2bin loaded at 0x80800000
           arm-linux-gnueabi-objcopy -I binary -O elf32-littlearm -B arm \
             --change-addresses 0x80800000 payload.bin payload.elf
           arm-linux-gnueabi-objcopy -O srec payload.elf payload.srec
           ./srec2bin payload.srec mtd1
           ls -lh mtd1
 
-      - name: Upload mtd1 SDRAM image artifact
+      - name: Upload compact mtd1 SDRAM image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-sdram
+          name: fritz8040-linux-sdram-compact
           path: mtd1
