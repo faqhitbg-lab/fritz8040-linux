@@ -15,12 +15,14 @@ jobs:
 
       - name: Download ARM EABI GCC 4.9 toolchain
         run: |
+          set -e
           wget -q https://linaro.org
           tar -xf gcc-linaro-4.9-2016.02-x86_64_arm-linux-gnueabi.tar.xz
           mv gcc-linaro-4.9-2016.02-x86_64_arm-linux-gnueabi /tmp/toolchain
 
       - name: Download static ARM BusyBox for initramfs
         run: |
+          set -e
           mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
           wget -q https://busybox.net -O initramfs/bin/busybox
           chmod +x initramfs/bin/busybox
@@ -45,6 +47,7 @@ jobs:
 
       - name: Download and configure Linux 2.6.32.71 (TI DaVinci DM644x)
         run: |
+          set -e
           wget -q https://kernel.org
           tar -xf linux-2.6.32.71.tar.xz
           cd linux-2.6.32.71
@@ -54,7 +57,7 @@ jobs:
 
           make davinci_all_defconfig
 
-          # Включваме конзола на UART0 (38400), earlyprintk, initramfs и ARMv5TE
+          # Включваме конзола на UART0 (38400), earlyprintk и initramfs
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio"
           ./scripts/config --enable CONFIG_DEBUG_KERNEL
