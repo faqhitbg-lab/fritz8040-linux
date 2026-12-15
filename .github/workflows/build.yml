@@ -13,12 +13,12 @@ jobs:
       - name: Install ARM cross-compiler and tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget python3
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
 
       - name: Download Linux 2.6.37.6 and BusyBox 1.24.2
         run: |
           K_HOST="cdn.kernel.org"
-          K_PATH="pub/linux/kernel/v2.6/longterm/v2.6.37"
+          K_PATH="pub/linux/kernel/v2.6"
           K_FILE="linux-2.6.37.6.tar.xz"
           wget -q --show-progress "https://${K_HOST}/${K_PATH}/${K_FILE}"
           tar -xf "${K_FILE}"
