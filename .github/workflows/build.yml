@@ -1,4 +1,4 @@
-name: Boot Linux 2.6.32.71 via Real srec2bin (0x81000000)
+name: Dump Full mtd2 EVA Bootloader via Working srec2bin (0x80008000)
 
 on:
   push:
@@ -8,96 +8,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Build Linux 2.6.32.71 and pack with real OpenWrt srec2bin
+      - name: Compile real OpenWrt srec2bin and full mtd2 flash dumper
         run: |
-          docker run --rm -v "$PWD:/work" -w /work ubuntu:16.04 bash -c '
           set -e
-          apt-get update
-          apt-get install -y build-essential gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi curl tar xz-utils make bc cpio git ca-certificates
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
 
-          # 1. Компилираме оригиналния srec2bin на OpenWrt
+          # 1. Оригиналният srec2bin на OpenWrt
           GH="github.com"
           ORG="openwrt"
           REPO="firmware-utils"
           git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
-          gcc -O2 firmware-utils/src/srec2bin.c -o /work/srec2bin
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
 
-          # 2. Статичен ARM initramfs (изписва банер на UART0)
-          mkdir -p initramfs/bin initramfs/dev initramfs/proc initramfs/sys
-          cat << "EOF" > init.c
-          #include <unistd.h>
-          #include <sys/mount.h>
-          int main() {
-              mount("none", "/proc", "proc", 0, "");
-              mount("none", "/sys", "sysfs", 0, "");
-              write(1, "\r\n==========================================\r\n", 46);
-              write(1, "  LINUX 2.6.32 BOOTED ON FRITZ!MEDIA 8040 \r\n", 44);
-              write(1, "==========================================\r\n", 46);
-              while(1) { sleep(1); }
-              return 0;
-          }
-          EOF
-          arm-linux-gnueabi-gcc -static -Os init.c -o initramfs/init
-          chmod +x initramfs/init
-
-          cd initramfs
-          find . | cpio -H newc -o > ../initramfs.cpio
-          cd /work
-
-          # 3. Компилация на Linux 2.6.32.71 (TI DaVinci DM644x)
-          CDN="cdn.kernel.org"
-          PATH_URL="pub/linux/kernel/v2.6/longterm/v2.6.32/linux-2.6.32.71.tar.xz"
-          curl -fL "https://${CDN}/${PATH_URL}" -o linux-2.6.32.71.tar.xz
-          tar -xf linux-2.6.32.71.tar.xz
-          cd linux-2.6.32.71
-
-          cp include/linux/compiler-gcc4.h include/linux/compiler-gcc5.h
-          sed -i "s/defined(@val)/@val/g" kernel/timeconst.pl
-
-          export ARCH=arm
-          export CROSS_COMPILE=arm-linux-gnueabi-
-
-          make davinci_all_defconfig
-
-          sed -i "s/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/g" .config
-          sed -i "s/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/g" .config
-          sed -i "s/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/g" .config
-          sed -i "s/CONFIG_MACH_DAVINCI_DM6467_EVM=y/# CONFIG_MACH_DAVINCI_DM6467_EVM is not set/g" .config
-          sed -i "s/CONFIG_MACH_DAVINCI_DM355_EVM=y/# CONFIG_MACH_DAVINCI_DM355_EVM is not set/g" .config
-          sed -i "s/CONFIG_MACH_DAVINCI_DM365_EVM=y/# CONFIG_MACH_DAVINCI_DM365_EVM is not set/g" .config
-          sed -i "s/CONFIG_MACH_SFFSDR=y/# CONFIG_MACH_SFFSDR is not set/g" .config
-          sed -i "s/CONFIG_MACH_NEUROS_OSD2=y/# CONFIG_MACH_NEUROS_OSD2 is not set/g" .config
-
-          sed -i "s/CONFIG_SOUND=y/# CONFIG_SOUND is not set/g" .config
-          sed -i "s/CONFIG_USB_SUPPORT=y/# CONFIG_USB_SUPPORT is not set/g" .config
-          sed -i "s/CONFIG_FB=y/# CONFIG_FB is not set/g" .config
-          sed -i "s/CONFIG_MODULES=y/# CONFIG_MODULES is not set/g" .config
-          sed -i "s/CONFIG_XFS_FS=y/# CONFIG_XFS_FS is not set/g" .config
-          sed -i "s/CONFIG_EXT4_FS=y/# CONFIG_EXT4_FS is not set/g" .config
-
-          cat << "EOF" >> .config
-          CONFIG_ARCH_DAVINCI_DM644x=y
-          CONFIG_MACH_DAVINCI_EVM=y
-          CONFIG_NET=y
-          CONFIG_PHYLIB=y
-          CONFIG_BLK_DEV_INITRD=y
-          CONFIG_INITRAMFS_SOURCE="../initramfs.cpio"
-          CONFIG_DEBUG_KERNEL=y
-          CONFIG_DEBUG_LL=y
-          CONFIG_EARLY_PRINTK=y
-          CONFIG_SERIAL_8250=y
-          CONFIG_SERIAL_8250_CONSOLE=y
-          CONFIG_CMDLINE="console=ttyS0,38400n8 earlyprintk mem=64M"
-          CONFIG_CMDLINE_FORCE=y
-          EOF
-
-          yes "" | make oldconfig
-          make -j$(nproc) zImage KCFLAGS="-std=gnu89"
-          cp arch/arm/boot/zImage /work/zImage
-          cd /work
-
-          # 4. Работещият stub.S от дъмпера -> изписва [LINUX-JUMP] и скача в zImage (Machine ID 901)
-          cat << "EOF" > stub.S
+          # 2. ARM дъмпър за целия mtd2: 0x02000000 до 0x02020000 (128 KB)
+          cat << 'EOF' > dump_mtd2.S
           .syntax unified
           .arm
           .text
@@ -116,40 +41,106 @@ jobs:
               nop
 
               ldr r4, =0x01c20000
-              adr r5, msg
-          1:  ldrb r1, [r5], #1
-              cmp r1, #0
-              beq 3f
-          2:  ldr r2, [r4, #0x14]
-              tst r2, #0x20
-              beq 2b
-              str r1, [r4]
-              b 1b
+              adr r5, msg_start
+              bl print_str
 
-          3:  mov r0, #0
-              ldr r1, =901
-              mov r2, #0
-              adr r3, kernel_start
-              bx r3
+              /* Целият дял mtd2: 0x02000000 - 0x02020000 (128 KB) */
+              ldr r6, =0x02000000
+              ldr r7, =0x02020000
+
+          line_loop:
+              cmp r6, r7
+              bhs done_dump
+
+              /* Печатаме адреса в началото на всеки 16-байтов ред */
+              mov r0, r6
+              bl print_hex32
+
+              mov r1, #0x3a
+              bl put_char
+              mov r1, #0x20
+              bl put_char
+
+              mov r9, #16
+          byte_loop:
+              ldrb r8, [r6], #1
+
+              lsr r1, r8, #4
+              bl put_hex_nibble
+
+              and r1, r8, #0x0f
+              bl put_hex_nibble
+
+              mov r1, #0x20
+              bl put_char
+
+              subs r9, r9, #1
+              bne byte_loop
+
+              mov r1, #0x0d
+              bl put_char
+              mov r1, #0x0a
+              bl put_char
+
+              b line_loop
+
+          done_dump:
+              adr r5, msg_end
+              bl print_str
+
+          halt:
+              b halt
+
+          print_hex32:
+              push {r4, r5, r6, lr}
+              ldr r4, =0x01c20000
+              mov r5, r0
+              mov r6, #28
+          1:  lsr r1, r5, r6
+              and r1, r1, #0x0f
+              bl put_hex_nibble
+              subs r6, r6, #4
+              bge 1b
+              pop {r4, r5, r6, pc}
+
+          put_hex_nibble:
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+          put_char:
+              ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq put_char
+              str r1, [r4]
+              bx lr
+
+          print_str:
+              ldrb r1, [r5], #1
+              cmp r1, #0
+              bxeq lr
+          1:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 1b
+              str r1, [r4]
+              b print_str
 
           .ltorg
-          msg:
-              .asciz "\r\n[LINUX-JUMP] Starting Linux 2.6.32.71...\r\n"
-          .balign 16
-          kernel_start:
-              .incbin "zImage"
+          msg_start:
+              .asciz "\r\n[MTD2-DUMP-START 0x02000000-0x02020000]\r\n"
+          msg_end:
+              .asciz "\r\n[MTD2-DUMP-END]\r\n"
+          .balign 4
           EOF
 
-          # 5. Линкваме директно на 0x81000000 (в свободната RAM, без копиране и без сблъсък с EVA!)
-          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
-          arm-linux-gnueabi-ld -Ttext 0x81000000 -e _start stub.o -o boot.elf
-          arm-linux-gnueabi-objcopy -O srec boot.elf boot.srec
-          ./srec2bin boot.srec mtd1
+          # 3. Линкваме на 0x80008000 като работещия дъмпър
+          arm-none-eabi-as -march=armv5te dump_mtd2.S -o dump_mtd2.o
+          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump_mtd2.o -o dump_mtd2.elf
+          arm-none-eabi-objcopy -O srec dump_mtd2.elf dump_mtd2.srec
+          ./srec2bin dump_mtd2.srec mtd1
           ls -lh mtd1
-          '
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux-2.6.32-srec2bin
+          name: fritz8040-dump-mtd2-full
           path: mtd1
