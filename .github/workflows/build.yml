@@ -36,6 +36,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu11 -fno-PIE" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
 
@@ -73,11 +74,17 @@ jobs:
           cd linux-2.6.37.6
           sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
           sed -i 's/__attribute__((const, noreturn))/__attribute__((noreturn))/' include/linux/log2.h
+          sed -i '1i #include <limits.h>' scripts/mod/sumversion.c
           for v in 5 6 7 8 9 10 11 12 13 14 15; do
             cp include/linux/compiler-gcc4.h include/linux/compiler-gcc${v}.h
           done
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          # Оставяме само TI DM644x (без DM355/DM365/DM646x) за бърз и чист билд
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/' .config
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/' .config
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/' .config
 
           cat << 'EOF' >> .config
           CONFIG_INITRAMFS_SOURCE="../initramfs.cpio.gz"
@@ -98,7 +105,8 @@ jobs:
           EOF
 
           yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc) || \
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage V=1
 
       - name: Create Boot Stub (ATAGs + Machine ID 901) and Pack for EVA
         run: |
