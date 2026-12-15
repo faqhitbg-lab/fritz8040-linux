@@ -10,25 +10,30 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - name: Install ARM cross-compiler and tools
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget python3
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
 
-      - name: Download Linux 2.6.37.6 and BusyBox 1.24.2
+      - name: Download Linaro ARM GCC 4.9 (for Linux 2.6), Linux 2.6.37.6 and BusyBox 1.24.2
         run: |
-          wget -q https://kernel.org
+          wget -q --show-progress https://linaro.org
+          tar -xf gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabi.tar.xz
+
+          wget -q --show-progress https://kernel.org
           tar -xf linux-2.6.37.6.tar.xz
-          wget -q https://busybox.net
+
+          wget -q --show-progress https://busybox.net
           tar -xf busybox-1.24.2.tar.bz2
 
       - name: Build Static ARM BusyBox and Initramfs
         run: |
+          export PATH="$PWD/gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabi/bin:$PATH"
           cd busybox-1.24.2
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu89" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
 
           mkdir -p ../initramfs/{bin,sbin,etc,proc,sys,dev,tmp,mnt}
@@ -62,10 +67,9 @@ jobs:
 
       - name: Configure and Compile Linux 2.6.37.6 (TI DaVinci DM644x)
         run: |
+          export PATH="$PWD/gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabi/bin:$PATH"
           cd linux-2.6.37.6
           sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
-          # Премахване на зависими от версията на GCC хедъри в 2.6.37
-          touch include/linux/compiler-gcc11.h include/linux/compiler-gcc12.h include/linux/compiler-gcc13.h include/linux/compiler-gcc14.h
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
@@ -88,10 +92,11 @@ jobs:
           EOF
 
           yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- zImage -j$(nproc)
 
       - name: Create Boot Stub (ATAGs + Machine ID 901) and Pack for EVA
         run: |
+          export PATH="$PWD/gcc-linaro-4.9.4-2017.01-x86_64_arm-linux-gnueabi/bin:$PATH"
           cat << 'EOF' > stub.S
           .syntax unified
           .arm
