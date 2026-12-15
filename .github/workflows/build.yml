@@ -7,13 +7,14 @@ on:
 
 jobs:
   build-linux-26:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
-      - name: Install ARM cross-compiler and tools
+      - name: Install ARM GCC 9 cross-compiler and tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
+          sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
+          sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-9 /usr/bin/arm-linux-gnueabi-gcc
 
       - name: Download Linux 2.6.37.6 and BusyBox 1.36.1
         run: |
@@ -34,7 +35,7 @@ jobs:
           cd busybox-1.36.1
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+          sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu11 -fno-PIE" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
 
@@ -71,6 +72,7 @@ jobs:
         run: |
           cd linux-2.6.37.6
           sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
+          sed -i 's/__attribute__((const, noreturn))/__attribute__((noreturn))/' include/linux/log2.h
           for v in 5 6 7 8 9 10 11 12 13 14 15; do
             cp include/linux/compiler-gcc4.h include/linux/compiler-gcc${v}.h
           done
