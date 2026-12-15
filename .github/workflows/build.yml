@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-linux-26:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Install ARM cross-compiler and tools
@@ -28,7 +28,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu89" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
 
           mkdir -p ../initramfs/{bin,sbin,etc,proc,sys,dev,tmp,mnt}
@@ -49,11 +49,9 @@ jobs:
           echo "  AVM FRITZ!MEDIA 8040 - LINUX 2.6.37.6 BOOTED! "
           echo "================================================"
 
-          # Вдигане на LAN мрежата (192.168.178.1)
           ifconfig lo 127.0.0.1 up
           ifconfig eth0 192.168.178.1 up 2>/dev/null
 
-          # Стартиране на конзола едновременно на UART1 (PuTTY) и на монитора (tty1)
           setsid cttyhack /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1 &
           exec /bin/sh
           EOF
@@ -65,8 +63,9 @@ jobs:
       - name: Configure and Compile Linux 2.6.37.6 (TI DaVinci DM644x)
         run: |
           cd linux-2.6.37.6
-          # Поправка за Perl 5.26+ в kernel/timeconst.pl
           sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
+          # Премахване на зависими от версията на GCC хедъри в 2.6.37
+          touch include/linux/compiler-gcc11.h include/linux/compiler-gcc12.h include/linux/compiler-gcc13.h include/linux/compiler-gcc14.h
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
@@ -89,7 +88,7 @@ jobs:
           EOF
 
           yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- zImage -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc)
 
       - name: Create Boot Stub (ATAGs + Machine ID 901) and Pack for EVA
         run: |
