@@ -1,146 +1,198 @@
-name: Dump Full mtd2 EVA Bootloader via Working srec2bin (0x80008000)
+name: Build Fritz!Media 8040 Linux 2.6.37.6 + BusyBox
 
 on:
   push:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-linux-26:
+    runs-on: ubuntu-20.04
+
     steps:
-      - name: Compile real OpenWrt srec2bin and full mtd2 flash dumper
+      - name: Install ARM cross-compiler and tools
         run: |
-          set -e
           sudo apt-get update
-          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget python3
 
-          # 1. Оригиналният srec2bin на OpenWrt
-          GH="github.com"
-          ORG="openwrt"
-          REPO="firmware-utils"
-          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
-          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+      - name: Download Linux 2.6.37.6 and BusyBox 1.24.2
+        run: |
+          wget -q https://kernel.org
+          tar -xf linux-2.6.37.6.tar.xz
+          wget -q https://busybox.net
+          tar -xf busybox-1.24.2.tar.bz2
 
-          # 2. ARM дъмпър за целия mtd2: 0x02000000 до 0x02020000 (128 KB)
-          cat << 'EOF' > dump_mtd2.S
+      - name: Build Static ARM BusyBox and Initramfs
+        run: |
+          cd busybox-1.24.2
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
+
+          mkdir -p ../initramfs/{bin,sbin,etc,proc,sys,dev,tmp,mnt}
+          cp -a _install/* ../initramfs/
+
+          cat << 'EOF' > ../initramfs/init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev 2>/dev/null || mdev -s
+
+          echo "================================================" > /dev/tty1 2>/dev/null
+          echo "  AVM FRITZ!MEDIA 8040 - LINUX 2.6.37.6 BOOTED! " > /dev/tty1 2>/dev/null
+          echo "================================================" > /dev/tty1 2>/dev/null
+
+          echo ""
+          echo "================================================"
+          echo "  AVM FRITZ!MEDIA 8040 - LINUX 2.6.37.6 BOOTED! "
+          echo "================================================"
+
+          # Вдигане на LAN мрежата (192.168.178.1)
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 192.168.178.1 up 2>/dev/null
+
+          # Стартиране на конзола едновременно на UART1 (PuTTY) и на монитора (tty1)
+          setsid cttyhack /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1 &
+          exec /bin/sh
+          EOF
+          chmod +x ../initramfs/init
+
+          cd ../initramfs
+          find . | cpio -H newc -o | gzip -9 > ../initramfs.cpio.gz
+
+      - name: Configure and Compile Linux 2.6.37.6 (TI DaVinci DM644x)
+        run: |
+          cd linux-2.6.37.6
+          # Поправка за Perl 5.26+ в kernel/timeconst.pl
+          sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          cat << 'EOF' >> .config
+          CONFIG_INITRAMFS_SOURCE="../initramfs.cpio.gz"
+          CONFIG_INITRAMFS_COMPRESSION_GZIP=y
+          CONFIG_CMDLINE="console=ttyS1,38400n8 console=tty0 root=/dev/ram0 rw init=/init mem=64M"
+          CONFIG_CMDLINE_FORCE=y
+          CONFIG_FRAMEBUFFER_CONSOLE=y
+          CONFIG_FB_DAVINCI=y
+          CONFIG_LOGO=y
+          CONFIG_LOGO_LINUX_CLUT224=y
+          CONFIG_FONTS=y
+          CONFIG_FONT_8x8=y
+          CONFIG_FONT_8x16=y
+          CONFIG_SERIAL_8250=y
+          CONFIG_SERIAL_8250_CONSOLE=y
+          CONFIG_DEVTMPFS=y
+          CONFIG_DEVTMPFS_MOUNT=y
+          EOF
+
+          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- zImage -j$(nproc)
+
+      - name: Create Boot Stub (ATAGs + Machine ID 901) and Pack for EVA
+        run: |
+          cat << 'EOF' > stub.S
           .syntax unified
           .arm
-          .text
           .global _start
 
           _start:
               msr cpsr_c, #0xd3
+
+              /* Изключване на MMU и кешовете */
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #0x0001
+              bic r0, r0, #0x0004
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+
               mov r0, #0
               mcr p15, 0, r0, c7, c7, 0
               mcr p15, 0, r0, c8, c7, 0
-              mrc p15, 0, r0, c1, c0, 0
-              bic r0, r0, #5
-              bic r0, r0, #0x1000
-              mcr p15, 0, r0, c1, c0, 0
               nop
               nop
 
-              ldr r4, =0x01c20000
-              adr r5, msg_start
-              bl print_str
+              /* Вдигане на RTS/DTR и TX за UART1 (0x01c20400) */
+              ldr r1, =0x01c20400
+              ldr r0, =0x6001
+              str r0, [r1, #0x30]
+              mov r0, #0x03
+              str r0, [r1, #0x10]
 
-              /* Целият дял mtd2: 0x02000000 - 0x02020000 (128 KB) */
-              ldr r6, =0x02000000
-              ldr r7, =0x02020000
+              /* Запис на минимални ATAGs на 0x80000100 (64MB RAM @ 0x80000000) */
+              ldr r2, =0x80000100
+              mov r0, #5
+              str r0, [r2, #0]
+              ldr r0, =0x54410001      /* ATAG_CORE */
+              str r0, [r2, #4]
+              mov r0, #0
+              str r0, [r2, #8]
+              str r0, [r2, #12]
+              str r0, [r2, #16]
 
-          line_loop:
-              cmp r6, r7
-              bhs done_dump
+              mov r0, #4
+              str r0, [r2, #20]
+              ldr r0, =0x54410002      /* ATAG_MEM */
+              str r0, [r2, #24]
+              ldr r0, =0x04000000      /* 64 MB */
+              str r0, [r2, #28]
+              ldr r0, =0x80000000      /* Start of RAM */
+              str r0, [r2, #32]
 
-              /* Печатаме адреса в началото на всеки 16-байтов ред */
-              mov r0, r6
-              bl print_hex32
+              mov r0, #0
+              str r0, [r2, #36]        /* ATAG_NONE */
+              str r0, [r2, #40]
 
-              mov r1, #0x3a
-              bl put_char
-              mov r1, #0x20
-              bl put_char
+              /* Подготовка на регистрите за Linux ARM ядро */
+              mov r0, #0               /* r0 = 0 */
+              ldr r1, =901             /* r1 = 901 (MACH_TYPE_DAVINCI_EVM) */
+              ldr r2, =0x80000100      /* r2 = ATAGs адрес */
+              adr pc, kernel_start
 
-              mov r9, #16
-          byte_loop:
-              ldrb r8, [r6], #1
-
-              lsr r1, r8, #4
-              bl put_hex_nibble
-
-              and r1, r8, #0x0f
-              bl put_hex_nibble
-
-              mov r1, #0x20
-              bl put_char
-
-              subs r9, r9, #1
-              bne byte_loop
-
-              mov r1, #0x0d
-              bl put_char
-              mov r1, #0x0a
-              bl put_char
-
-              b line_loop
-
-          done_dump:
-              adr r5, msg_end
-              bl print_str
-
-          halt:
-              b halt
-
-          print_hex32:
-              push {r4, r5, r6, lr}
-              ldr r4, =0x01c20000
-              mov r5, r0
-              mov r6, #28
-          1:  lsr r1, r5, r6
-              and r1, r1, #0x0f
-              bl put_hex_nibble
-              subs r6, r6, #4
-              bge 1b
-              pop {r4, r5, r6, pc}
-
-          put_hex_nibble:
-              cmp r1, #9
-              addls r1, r1, #0x30
-              addhi r1, r1, #0x37
-          put_char:
-              ldr r2, [r4, #0x14]
-              tst r2, #0x20
-              beq put_char
-              str r1, [r4]
-              bx lr
-
-          print_str:
-              ldrb r1, [r5], #1
-              cmp r1, #0
-              bxeq lr
-          1:  ldr r2, [r4, #0x14]
-              tst r2, #0x20
-              beq 1b
-              str r1, [r4]
-              b print_str
-
-          .ltorg
-          msg_start:
-              .asciz "\r\n[MTD2-DUMP-START 0x02000000-0x02020000]\r\n"
-          msg_end:
-              .asciz "\r\n[MTD2-DUMP-END]\r\n"
-          .balign 4
+          .align 4
+          kernel_start:
+              .incbin "linux-2.6.37.6/arch/arm/boot/zImage"
           EOF
 
-          # 3. Линкваме на 0x80008000 като работещия дъмпър
-          arm-none-eabi-as -march=armv5te dump_mtd2.S -o dump_mtd2.o
-          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump_mtd2.o -o dump_mtd2.elf
-          arm-none-eabi-objcopy -O srec dump_mtd2.elf dump_mtd2.srec
-          ./srec2bin dump_mtd2.srec mtd1
+          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
+          arm-linux-gnueabi-objcopy -O binary stub.o payload.bin
+
+          python3 - << 'EOF'
+          import struct
+
+          with open("payload.bin", "rb") as f:
+              data = f.read()
+
+          while len(data) % 4 != 0:
+              data += b"\x00"
+
+          load_addr = 0x80008000
+          entry_addr = 0x80008000
+          rec_len = len(data)
+
+          words = struct.unpack("<" + "I" * (rec_len // 4), data)
+          total = (rec_len + load_addr + sum(words)) & 0xFFFFFFFF
+          csum = ((~total) + 1) & 0xFFFFFFFF
+
+          eva_image = (
+              struct.pack("<III", 0xfeed1281, rec_len, load_addr)
+              + data
+              + struct.pack("<III", csum, 0x00000000, entry_addr)
+          )
+
+          with open("mtd1.raw", "wb") as f:
+              f.write(eva_image)
+
+          print(f"Total payload size: {rec_len} bytes ({rec_len/1024/1024:.2f} MB)")
+          EOF
+
+          dd if=mtd1.raw of=mtd1 bs=256 conv=sync
           ls -lh mtd1
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-dump-mtd2-full
+          name: fritz8040-linux-2.6.37
           path: mtd1
