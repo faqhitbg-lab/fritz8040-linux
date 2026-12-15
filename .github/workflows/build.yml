@@ -74,6 +74,7 @@ jobs:
           cd linux-2.6.37.6
           sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
           sed -i 's/__attribute__((const, noreturn))/__attribute__((noreturn))/' include/linux/log2.h
+          sed -i 's/\.err/.nop/g' include/linux/kernel.h
           sed -i '1i #include <limits.h>' scripts/mod/sumversion.c
           sed -i 's/-DCC_HAVE_ASM_GOTO//g' Makefile
           for v in 5 6 7 8 9 10 11 12 13 14 15; do
@@ -82,12 +83,13 @@ jobs:
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
-          # Чиста ARM926EJ-S (ARMv5TE) конфигурация само за TI DM644x
+          # Чиста ARM926EJ-S (ARMv5TE) конфигурация само за TI DM644x + -O2 вместо -Os
           sed -i 's/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/' .config
           sed -i 's/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/' .config
           sed -i 's/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/' .config
           sed -i 's/CONFIG_CPU_V6=y/# CONFIG_CPU_V6 is not set/' .config
           sed -i 's/CONFIG_SMP_ON_UP=y/# CONFIG_SMP_ON_UP is not set/' .config
+          sed -i 's/CONFIG_CC_OPTIMIZE_FOR_SIZE=y/# CONFIG_CC_OPTIMIZE_FOR_SIZE is not set/' .config
 
           cat << 'EOF' >> .config
           CONFIG_CPU_ARM926T=y
