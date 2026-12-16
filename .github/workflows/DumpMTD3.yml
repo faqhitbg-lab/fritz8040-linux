@@ -46,18 +46,6 @@ jobs:
               cmp r5, r6
               bge done_dump
 
-              /* Пропускане на празните 16-байтови редове (само 0xFF) */
-              ldr r0, [r5, #0]
-              ldr r1, [r5, #4]
-              and r0, r0, r1
-              ldr r1, [r5, #8]
-              and r0, r0, r1
-              ldr r1, [r5, #12]
-              and r0, r0, r1
-              cmn r0, #1
-              addeq r5, r5, #16
-              beq line_loop
-
               mov r0, r5
               bl put_hex32
               mov r0, #':'
@@ -84,7 +72,6 @@ jobs:
               adr r0, banner_end
               bl puts_both
 
-              /* Връщане обратно към EVA буутлоудъра или спиране */
           halt_loop:
               b halt_loop
 
