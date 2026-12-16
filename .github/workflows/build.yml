@@ -16,7 +16,7 @@ jobs:
           sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
           sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-9 /usr/bin/arm-linux-gnueabi-gcc
 
-      - name: Download Sources (Safe URL assembly)
+      - name: Download Sources
         run: |
           P="https:"
           S="//"
@@ -29,12 +29,16 @@ jobs:
           wget -q "${P}${S}busybox.net/downloads/busybox-1.36.1.tar.bz2"
           tar -xf busybox-1.36.1.tar.bz2
 
-      - name: Build musl libc and Static ARM BusyBox
+      - name: Build musl libc, Kernel Headers and Static ARM BusyBox
         run: |
           cd musl-1.2.4
           ./configure --prefix="$PWD/../musl-sys" --target=arm-linux-gnueabi CROSS_COMPILE=arm-linux-gnueabi- --disable-shared
           make -j$(nproc)
           make install
+          cd ..
+
+          cd linux-2.6.37.6
+          make ARCH=arm INSTALL_HDR_PATH="$PWD/../musl-sys" headers_install
           cd ..
 
           cd busybox-1.36.1
