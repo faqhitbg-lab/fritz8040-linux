@@ -1,4 +1,4 @@
-name: Dump Fritz!Media 8040 MTD3 via MEDIA SDRAM
+name: Dump Fritz!Media 8040 MTD3 (UART0 Only - Exact MTD2 Match)
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-mtd3-sdram-dumper:
+  build-mtd3-dumper:
     runs-on: ubuntu-22.04
 
     steps:
@@ -15,7 +15,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi python3
 
-      - name: Create MTD3 Flash Dumper (stub.S)
+      - name: Create MTD3 Dumper (stub.S)
         run: |
           cat << 'EOF' > stub.S
           .syntax unified
@@ -23,20 +23,15 @@ jobs:
           .global _start
 
           _start:
-              /* Вдигане на RTS/DTR и TX за UART0 (0x01c20000) и UART1 (0x01c20400) */
+              /* Използваме САМО UART0 (0x01c20000) - точно както в работещия MTD2 дъмп! */
               ldr r1, =0x01c20000
               ldr r0, =0x6001
               str r0, [r1, #0x30]
               mov r0, #0x03
               str r0, [r1, #0x10]
 
-              ldr r1, =0x01c20400
-              str r0, [r1, #0x10]
-              ldr r0, =0x6001
-              str r0, [r1, #0x30]
-
               adr r0, banner_start
-              bl puts_both
+              bl puts
 
               /* Четене на MTD3 от Flash (0x02020000 до 0x02040000) */
               ldr r5, =0x02020000
@@ -49,40 +44,40 @@ jobs:
               mov r0, r5
               bl put_hex32
               mov r0, #':'
-              bl putc_both
+              bl putc
               mov r0, #' '
-              bl putc_both
+              bl putc
 
               mov r7, #16
           byte_loop:
               ldrb r0, [r5], #1
               bl put_hex8
               mov r0, #' '
-              bl putc_both
+              bl putc
               subs r7, r7, #1
               bne byte_loop
 
               mov r0, #'\r'
-              bl putc_both
+              bl putc
               mov r0, #'\n'
-              bl putc_both
+              bl putc
               b line_loop
 
           done_dump:
               adr r0, banner_end
-              bl puts_both
+              bl puts
 
           halt_loop:
               b halt_loop
 
-          puts_both:
+          puts:
               push {r4, lr}
               mov r4, r0
           ps_loop:
               ldrb r0, [r4], #1
               cmp r0, #0
               popeq {r4, pc}
-              bl putc_both
+              bl putc
               b ps_loop
 
           put_hex32:
@@ -112,21 +107,14 @@ jobs:
               cmp r0, #9
               addls r0, r0, #'0'
               addhi r0, r0, #('A' - 10)
-              b putc_both
+              b putc
 
-          putc_both:
+          putc:
               ldr r3, =0x01c20000
           w0:
               ldr r4, [r3, #0x14]
               tst r4, #0x20
               beq w0
-              str r0, [r3, #0x00]
-
-              ldr r3, =0x01c20400
-          w1:
-              ldr r4, [r3, #0x14]
-              tst r4, #0x20
-              beq w1
               str r0, [r3, #0x00]
               bx lr
 
@@ -152,11 +140,9 @@ jobs:
           load_addr = 0x80008000
           entry_addr = 0x80008000
 
-          # 16-байтов AVM EVA хедър за MEDIA SDRAM
           header = struct.pack("<IIII", 0xfeed1281, len(data), load_addr, entry_addr)
           image = header + data
 
-          # TI tichksum (#RCC + TI CRC32 без крайно инвертиране)
           crc = 0xFFFFFFFF
           for b in image:
               crc ^= b
@@ -174,8 +160,8 @@ jobs:
 
           ls -lh mtd1
 
-      - name: Upload mtd1 SDRAM artifact
+      - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-mtd3-sdram-dumper
+          name: fritz8040-mtd3-dumper
           path: mtd1
