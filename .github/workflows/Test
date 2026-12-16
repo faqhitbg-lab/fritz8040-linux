@@ -1,85 +1,206 @@
-name: Fast UART0 RTS/PWREMU Test Fritz 8040
+name: Dump Fritz!Media 8040 MTD3
 
 on:
+  push:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-mtd3-dumper:
+    runs-on: ubuntu-22.04
+
     steps:
-      - name: Install ARM compiler
+      - name: Install ARM assembler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi python3
+          sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi python3
 
-      - name: Build 64-byte UART0 Test with MCR=0x03 and PWREMU=0x6001
+      - name: Create MTD3 Dumper (stub.S)
         run: |
-          cat << 'EOF' > test.S
+          cat << 'EOF' > stub.S
+          .syntax unified
           .arm
-          .text
           .global _start
+
           _start:
-              msr     cpsr_c, #0xd3
+              msr cpsr_c, #0xd3
 
-              /* Clean D-Cache, Invalidate I-Cache, Disable MMU & Caches */
-              mov     r0, #0
-              mcr     p15, 0, r0, c7, c10, 4
-              mcr     p15, 0, r0, c7, c7, 0
-              mcr     p15, 0, r0, c8, c7, 0
-              mrc     p15, 0, r0, c1, c0, 0
-              bic     r0, r0, #0x1000
-              bic     r0, r0, #0x0005
-              mcr     p15, 0, r0, c1, c0, 0
+          flush_dc:
+              mrc p15, 0, r15, c7, c14, 3
+              bne flush_dc
 
-              ldr     r4, =0x01c20000
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #0x0001
+              bic r0, r0, #0x0004
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
 
-              /* Set DTR=1, RTS=1 (0x03) without AFE so USB-TTL adapter allows data */
-              mov     r3, #0x03
-              str     r3, [r4, #0x10]
+              mov r0, #0
+              mcr p15, 0, r0, c7, c5, 0
+              mcr p15, 0, r0, c8, c7, 0
+              nop
+              nop
 
-              /* Enable UART0 TX/RX in PWREMU_MGMT (0x30) */
-              ldr     r3, =0x00006001
-              str     r3, [r4, #0x30]
+              ldr r1, =0x01c20000
+              ldr r0, =0x6001
+              str r0, [r1, #0x30]
+              mov r0, #0x03
+              str r0, [r1, #0x10]
 
-          loop:
-              adr     r6, msg
-          1:  ldrb    r2, [r6], #1
-              cmp     r2, #0
-              beq     loop
-          3:  ldr     r3, [r4, #0x14]
-              tst     r3, #0x20
-              beq     3b
-              str     r2, [r4, #0x00]
-              b       1b
+              ldr r1, =0x01c20400
+              str r0, [r1, #0x10]
+              ldr r0, =0x6001
+              str r0, [r1, #0x30]
 
-          msg:
-              .asciz  "\r\n[UART0-RTS-OK]\r\n"
+              adr r0, banner_start
+              bl puts_both
+
+              /* Дъмп само на MTD3: 0x02020000 до 0x02040000 (128 KB) */
+              ldr r5, =0x02020000
+              ldr r6, =0x02040000
+
+          line_loop:
+              cmp r5, r6
+              bge done_dump
+
+              /* Пропускане на празните 16-байтови редове (само 0xFF) */
+              ldr r0, [r5, #0]
+              ldr r1, [r5, #4]
+              and r0, r0, r1
+              ldr r1, [r5, #8]
+              and r0, r0, r1
+              ldr r1, [r5, #12]
+              and r0, r0, r1
+              cmn r0, #1
+              addeq r5, r5, #16
+              beq line_loop
+
+              mov r0, r5
+              bl put_hex32
+              mov r0, #':'
+              bl putc_both
+              mov r0, #' '
+              bl putc_both
+
+              mov r7, #16
+          byte_loop:
+              ldrb r0, [r5], #1
+              bl put_hex8
+              mov r0, #' '
+              bl putc_both
+              subs r7, r7, #1
+              bne byte_loop
+
+              mov r0, #'\r'
+              bl putc_both
+              mov r0, #'\n'
+              bl putc_both
+              b line_loop
+
+          done_dump:
+              adr r0, banner_end
+              bl puts_both
+
+          halt_loop:
+              b halt_loop
+
+          puts_both:
+              push {r4, lr}
+              mov r4, r0
+          ps_loop:
+              ldrb r0, [r4], #1
+              cmp r0, #0
+              popeq {r4, pc}
+              bl putc_both
+              b ps_loop
+
+          put_hex32:
+              push {r4, r5, lr}
+              mov r4, r0
+              mov r5, #28
+          h32_loop:
+              mov r0, r4, lsr r5
+              and r0, r0, #0x0f
+              bl put_nibble
+              subs r5, r5, #4
+              bge h32_loop
+              pop {r4, r5, pc}
+
+          put_hex8:
+              push {r4, lr}
+              mov r4, r0
+              mov r0, r4, lsr #4
+              and r0, r0, #0x0f
+              bl put_nibble
+              mov r0, r4
+              and r0, r0, #0x0f
+              bl put_nibble
+              pop {r4, pc}
+
+          put_nibble:
+              cmp r0, #9
+              addls r0, r0, #'0'
+              addhi r0, r0, #('A' - 10)
+              b putc_both
+
+          putc_both:
+              ldr r3, =0x01c20000
+          w0:
+              ldr r4, [r3, #0x14]
+              tst r4, #0x20
+              beq w0
+              str r0, [r3, #0x00]
+
+              ldr r3, =0x01c20400
+          w1:
+              ldr r4, [r3, #0x14]
+              tst r4, #0x20
+              beq w1
+              str r0, [r3, #0x00]
+              bx lr
+
+          .align 2
+          banner_start:
+              .asciz "\r\n[MTD3-DUMP-START 0x02020000-0x02040000]\r\n"
+          banner_end:
+              .asciz "\r\n[MTD3-DUMP-END]\r\n"
           EOF
 
-          arm-linux-gnueabi-gcc -nostdlib -c test.S -o test.o
-          arm-linux-gnueabi-objcopy -O binary test.o payload.bin
+          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
+          arm-linux-gnueabi-objcopy -O binary stub.o payload.bin
 
           python3 - << 'EOF'
           import struct
 
-          data = open("payload.bin", "rb").read()
-          magic = 0xfeed1281
-          reclength = len(data)
-          loadaddr = 0x80008000
-          entry = 0x80008000
+          with open("payload.bin", "rb") as f:
+              data = f.read()
 
-          csum = (reclength + loadaddr + sum(data)) & 0xffffffff
-          csum = ((~csum) + 1) & 0xffffffff
+          while len(data) % 4 != 0:
+              data += b"\x00"
 
-          raw = struct.pack("<III", magic, reclength, loadaddr) + data + struct.pack("<III", csum, 0, entry)
-          open("kernel.raw", "wb").write(raw)
+          load_addr = 0x80008000
+          entry_addr = 0x80008000
+          rec_len = len(data)
+
+          words = struct.unpack("<" + "I" * (rec_len // 4), data)
+          total = (rec_len + load_addr + sum(words)) & 0xFFFFFFFF
+          csum = ((~total) + 1) & 0xFFFFFFFF
+
+          eva_image = (
+              struct.pack("<III", 0xfeed1281, rec_len, load_addr)
+              + data
+              + struct.pack("<III", csum, 0x00000000, entry_addr)
+          )
+
+          with open("mtd1.raw", "wb") as f:
+              f.write(eva_image)
           EOF
 
-          dd if=kernel.raw of=kernel.image bs=256 conv=sync
-          ls -lh kernel.image
+          dd if=mtd1.raw of=mtd1 bs=256 conv=sync
+          ls -lh mtd1
 
-      - name: Upload kernel.image artifact
+      - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-uart-rts-test
-          path: kernel.image
+          name: fritz8040-mtd3-dumper
+          path: mtd1
