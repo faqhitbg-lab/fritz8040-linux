@@ -1,4 +1,4 @@
-name: Dump Fritz!Media 8040 MTD3
+name: Dump Fritz!Media 8040 MTD3 via MEDIA SDRAM
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-mtd3-dumper:
+  build-mtd3-sdram-dumper:
     runs-on: ubuntu-22.04
 
     steps:
@@ -15,7 +15,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi python3
 
-      - name: Create MTD3 Dumper (stub.S)
+      - name: Create MTD3 Flash Dumper (stub.S)
         run: |
           cat << 'EOF' > stub.S
           .syntax unified
@@ -23,24 +23,7 @@ jobs:
           .global _start
 
           _start:
-              msr cpsr_c, #0xd3
-
-          flush_dc:
-              mrc p15, 0, r15, c7, c14, 3
-              bne flush_dc
-
-              mrc p15, 0, r0, c1, c0, 0
-              bic r0, r0, #0x0001
-              bic r0, r0, #0x0004
-              bic r0, r0, #0x1000
-              mcr p15, 0, r0, c1, c0, 0
-
-              mov r0, #0
-              mcr p15, 0, r0, c7, c5, 0
-              mcr p15, 0, r0, c8, c7, 0
-              nop
-              nop
-
+              /* Вдигане на RTS/DTR и TX за UART0 (0x01c20000) и UART1 (0x01c20400) */
               ldr r1, =0x01c20000
               ldr r0, =0x6001
               str r0, [r1, #0x30]
@@ -55,7 +38,7 @@ jobs:
               adr r0, banner_start
               bl puts_both
 
-              /* Дъмп само на MTD3: 0x02020000 до 0x02040000 (128 KB) */
+              /* Четене на MTD3 от Flash (0x02020000 до 0x02040000) */
               ldr r5, =0x02020000
               ldr r6, =0x02040000
 
@@ -101,6 +84,7 @@ jobs:
               adr r0, banner_end
               bl puts_both
 
+              /* Връщане обратно към EVA буутлоудъра или спиране */
           halt_loop:
               b halt_loop
 
@@ -180,27 +164,31 @@ jobs:
 
           load_addr = 0x80008000
           entry_addr = 0x80008000
-          rec_len = len(data)
 
-          words = struct.unpack("<" + "I" * (rec_len // 4), data)
-          total = (rec_len + load_addr + sum(words)) & 0xFFFFFFFF
-          csum = ((~total) + 1) & 0xFFFFFFFF
+          # 16-байтов AVM EVA хедър за MEDIA SDRAM
+          header = struct.pack("<IIII", 0xfeed1281, len(data), load_addr, entry_addr)
+          image = header + data
 
-          eva_image = (
-              struct.pack("<III", 0xfeed1281, rec_len, load_addr)
-              + data
-              + struct.pack("<III", csum, 0x00000000, entry_addr)
-          )
+          # TI tichksum (#RCC + TI CRC32 без крайно инвертиране)
+          crc = 0xFFFFFFFF
+          for b in image:
+              crc ^= b
+              for _ in range(8):
+                  if crc & 1:
+                      crc = (crc >> 1) ^ 0xEDB88320
+                  else:
+                      crc >>= 1
 
-          with open("mtd1.raw", "wb") as f:
-              f.write(eva_image)
+          footer = struct.pack("<II", 0x23524343, crc & 0xFFFFFFFF)
+
+          with open("mtd1", "wb") as f:
+              f.write(image + footer)
           EOF
 
-          dd if=mtd1.raw of=mtd1 bs=256 conv=sync
           ls -lh mtd1
 
-      - name: Upload mtd1 artifact
+      - name: Upload mtd1 SDRAM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-mtd3-dumper
+          name: fritz8040-mtd3-sdram-dumper
           path: mtd1
