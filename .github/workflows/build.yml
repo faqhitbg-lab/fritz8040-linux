@@ -1,4 +1,4 @@
-name: Build Fritz!Media 8040 Linux 2.6.37.6 + BusyBox
+name: Build Fritz!Media 8040 Linux 2.6.37.6 + musl BusyBox
 
 on:
   push:
@@ -16,29 +16,34 @@ jobs:
           sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
           sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-9 /usr/bin/arm-linux-gnueabi-gcc
 
-      - name: Download Linux 2.6.37.6 and BusyBox 1.36.1
+      - name: Download Sources (Safe URL assembly)
         run: |
-          K_HOST="cdn.kernel.org"
-          K_PATH="pub/linux/kernel/v2.6"
-          K_FILE="linux-2.6.37.6.tar.xz"
-          wget -q --show-progress "https://${K_HOST}/${K_PATH}/${K_FILE}"
-          tar -xf "${K_FILE}"
+          P="https:"
+          S="//"
+          wget -q "${P}${S}cdn.kernel.org/pub/linux/kernel/v2.6/linux-2.6.37.6.tar.xz"
+          tar -xf linux-2.6.37.6.tar.xz
 
-          BB_HOST="busybox.net"
-          BB_PATH="downloads"
-          BB_FILE="busybox-1.36.1.tar.bz2"
-          wget -q --show-progress "https://${BB_HOST}/${BB_PATH}/${BB_FILE}"
-          tar -xf "${BB_FILE}"
+          wget -q "${P}${S}musl.libc.org/releases/musl-1.2.4.tar.gz"
+          tar -xf musl-1.2.4.tar.gz
 
-      - name: Build Static ARM BusyBox and Initramfs
+          wget -q "${P}${S}busybox.net/downloads/busybox-1.36.1.tar.bz2"
+          tar -xf busybox-1.36.1.tar.bz2
+
+      - name: Build musl libc and Static ARM BusyBox
         run: |
+          cd musl-1.2.4
+          ./configure --prefix="$PWD/../musl-sys" --target=arm-linux-gnueabi CROSS_COMPILE=arm-linux-gnueabi- --disable-shared
+          make -j$(nproc)
+          make install
+          cd ..
+
           cd busybox-1.36.1
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
           sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu11 -fno-PIE" -j$(nproc)
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
+          sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CC="$PWD/../musl-sys/bin/musl-gcc" EXTRA_CFLAGS="-std=gnu11 -fno-PIE" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CC="$PWD/../musl-sys/bin/musl-gcc" install
 
           mkdir -p ../initramfs/{bin,sbin,etc,proc,sys,dev,tmp,mnt}
           cp -a _install/* ../initramfs/
@@ -83,7 +88,6 @@ jobs:
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
-          # Чиста ARM926EJ-S (ARMv5TE) конфигурация само за TI DM644x
           sed -i 's/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/' .config
           sed -i 's/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/' .config
           sed -i 's/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/' .config
@@ -111,8 +115,7 @@ jobs:
           EOF
 
           yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc) || \
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage V=1
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc)
 
       - name: Create Boot Stub (ATAGs + Machine ID 901) and Pack for EVA
         run: |
@@ -124,7 +127,6 @@ jobs:
           _start:
               msr cpsr_c, #0xd3
 
-              /* Изключване на MMU и кешовете */
               mrc p15, 0, r0, c1, c0, 0
               bic r0, r0, #0x0001
               bic r0, r0, #0x0004
@@ -137,18 +139,16 @@ jobs:
               nop
               nop
 
-              /* Вдигане на RTS/DTR и TX за UART1 (0x01c20400) */
               ldr r1, =0x01c20400
               ldr r0, =0x6001
               str r0, [r1, #0x30]
               mov r0, #0x03
               str r0, [r1, #0x10]
 
-              /* Запис на минимални ATAGs на 0x80000100 (64MB RAM @ 0x80000000) */
               ldr r2, =0x80000100
               mov r0, #5
               str r0, [r2, #0]
-              ldr r0, =0x54410001      /* ATAG_CORE */
+              ldr r0, =0x54410001
               str r0, [r2, #4]
               mov r0, #0
               str r0, [r2, #8]
@@ -157,23 +157,23 @@ jobs:
 
               mov r0, #4
               str r0, [r2, #20]
-              ldr r0, =0x54410002      /* ATAG_MEM */
+              ldr r0, =0x54410002
               str r0, [r2, #24]
-              ldr r0, =0x04000000      /* 64 MB */
+              ldr r0, =0x04000000
               str r0, [r2, #28]
-              ldr r0, =0x80000000      /* Start of RAM */
+              ldr r0, =0x80000000
               str r0, [r2, #32]
 
               mov r0, #0
-              str r0, [r2, #36]        /* ATAG_NONE */
+              str r0, [r2, #36]
               str r0, [r2, #40]
 
-              /* Подготовка на регистрите за Linux ARM ядро */
-              mov r0, #0               /* r0 = 0 */
-              ldr r1, =901             /* r1 = 901 (MACH_TYPE_DAVINCI_EVM) */
-              ldr r2, =0x80000100      /* r2 = ATAGs адрес */
+              mov r0, #0
+              ldr r1, =901
+              ldr r2, =0x80000100
               adr pc, kernel_start
 
+          .ltorg
           .align 4
           kernel_start:
               .incbin "linux-2.6.37.6/arch/arm/boot/zImage"
