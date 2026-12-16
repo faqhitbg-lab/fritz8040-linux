@@ -1,0 +1,237 @@
+name: Build Fritz!Media 8040 Linux 2.6.37.6 (Working MTD2 Stub Format)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-linux-26:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Install ARM GCC 9 cross-compiler and tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi make bc libncurses-dev bison flex libssl-dev cpio gzip wget bzip2 xz-utils python3
+          sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-9 /usr/bin/arm-linux-gnueabi-gcc
+
+      - name: Download Linux 2.6.37.6 and BusyBox 1.31.1
+        run: |
+          P="https:"
+          S="//"
+          wget -q "${P}${S}cdn.kernel.org/pub/linux/kernel/v2.6/linux-2.6.37.6.tar.xz"
+          tar -xf linux-2.6.37.6.tar.xz
+
+          wget -q "${P}${S}busybox.net/downloads/busybox-1.31.1.tar.bz2"
+          tar -xf busybox-1.31.1.tar.bz2
+
+      - name: Build Static ARM BusyBox 1.31.1 and Initramfs
+        run: |
+          cd busybox-1.31.1
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
+          sed -i 's/CONFIG_DATE=y/# CONFIG_DATE is not set/' .config
+          sed -i 's/CONFIG_RDATE=y/# CONFIG_RDATE is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu99 -fno-PIE" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
+
+          mkdir -p ../initramfs/{bin,sbin,etc,proc,sys,dev,tmp,mnt}
+          cp -a _install/* ../initramfs/
+
+          cat << 'EOF' > ../initramfs/init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev 2>/dev/null || mdev -s
+
+          echo "================================================" > /dev/tty1 2>/dev/null
+          echo "  AVM FRITZ!MEDIA 8040 - LINUX 2.6.37.6 BOOTED! " > /dev/tty1 2>/dev/null
+          echo "================================================" > /dev/tty1 2>/dev/null
+
+          echo ""
+          echo "================================================"
+          echo "  AVM FRITZ!MEDIA 8040 - LINUX 2.6.37.6 BOOTED! "
+          echo "================================================"
+
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 192.168.178.1 up 2>/dev/null
+
+          setsid cttyhack /bin/sh </dev/ttyS0 >/dev/ttyS0 2>&1 &
+          exec /bin/sh
+          EOF
+          chmod +x ../initramfs/init
+
+          cd ../initramfs
+          find . | cpio -H newc -o | gzip -9 > ../initramfs.cpio.gz
+
+      - name: Configure and Compile Linux 2.6.37.6 (TI DaVinci DM644x)
+        run: |
+          cd linux-2.6.37.6
+          sed -i 's/defined(@val)/@val/' kernel/timeconst.pl
+          sed -i 's/__attribute__((const, noreturn))/__attribute__((noreturn))/' include/linux/log2.h
+          find arch/arm/include include -name "*.h" -exec sed -i 's/\.err/.nop/g' {} +
+          sed -i '1i #include <limits.h>' scripts/mod/sumversion.c
+          sed -i 's/-DCC_HAVE_ASM_GOTO//g' Makefile
+          for v in 5 6 7 8 9 10 11 12 13 14 15; do
+            cp include/linux/compiler-gcc4.h include/linux/compiler-gcc${v}.h
+          done
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM355=y/# CONFIG_ARCH_DAVINCI_DM355 is not set/' .config
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM365=y/# CONFIG_ARCH_DAVINCI_DM365 is not set/' .config
+          sed -i 's/CONFIG_ARCH_DAVINCI_DM646x=y/# CONFIG_ARCH_DAVINCI_DM646x is not set/' .config
+          sed -i 's/CONFIG_CPU_V6=y/# CONFIG_CPU_V6 is not set/' .config
+          sed -i 's/CONFIG_SMP_ON_UP=y/# CONFIG_SMP_ON_UP is not set/' .config
+          sed -i 's/CONFIG_CC_OPTIMIZE_FOR_SIZE=y/# CONFIG_CC_OPTIMIZE_FOR_SIZE is not set/' .config
+
+          cat << 'EOF' >> .config
+          CONFIG_CPU_ARM926T=y
+          CONFIG_INITRAMFS_SOURCE="../initramfs.cpio.gz"
+          CONFIG_INITRAMFS_COMPRESSION_GZIP=y
+          CONFIG_CMDLINE="console=ttyS0,38400n8 console=tty0 root=/dev/ram0 rw init=/init mem=64M"
+          CONFIG_CMDLINE_FORCE=y
+          CONFIG_DEBUG_LL=y
+          CONFIG_EARLY_PRINTK=y
+          CONFIG_FRAMEBUFFER_CONSOLE=y
+          CONFIG_FB_DAVINCI=y
+          CONFIG_LOGO=y
+          CONFIG_LOGO_LINUX_CLUT224=y
+          CONFIG_FONTS=y
+          CONFIG_FONT_8x8=y
+          CONFIG_FONT_8x16=y
+          CONFIG_SERIAL_8250=y
+          CONFIG_SERIAL_8250_CONSOLE=y
+          CONFIG_DEVTMPFS=y
+          CONFIG_DEVTMPFS_MOUNT=y
+          EOF
+
+          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu89 -fgnu89-inline -fno-PIE -Wno-error" zImage -j$(nproc)
+
+      - name: Pack Linux zImage using Exact Working MTD2 Stub & Header
+        run: |
+          cat << 'EOF' > stub.S
+          .syntax unified
+          .arm
+          .global _start
+
+          _start:
+              /* 1. Забрана на IRQ/FIQ (без да пипаме MMU/кешове - zImage си ги оправя сам!) */
+              msr cpsr_c, #0xd3
+
+              /* 2. Вдигане на RTS/DTR и TX за UART0 (0x01c20000) - 1:1 като в MTD2 дъмпъра */
+              ldr r1, =0x01c20000
+              ldr r0, =0x6001
+              str r0, [r1, #0x30]
+              mov r0, #0x03
+              str r0, [r1, #0x10]
+
+              /* 3. Печат на контролен надпис преди скока в Linux */
+              adr r0, msg_boot
+              bl puts
+
+              /* 4. Запис на ATAGs на 0x80000100 (64MB RAM @ 0x80000000) */
+              ldr r2, =0x80000100
+              mov r0, #5
+              str r0, [r2, #0]
+              ldr r0, =0x54410001      /* ATAG_CORE */
+              str r0, [r2, #4]
+              mov r0, #0
+              str r0, [r2, #8]
+              str r0, [r2, #12]
+              str r0, [r2, #16]
+
+              mov r0, #4
+              str r0, [r2, #20]
+              ldr r0, =0x54410002      /* ATAG_MEM */
+              str r0, [r2, #24]
+              ldr r0, =0x04000000      /* 64 MB */
+              str r0, [r2, #28]
+              ldr r0, =0x80000000      /* Start of RAM */
+              str r0, [r2, #32]
+
+              mov r0, #0
+              str r0, [r2, #36]        /* ATAG_NONE */
+              str r0, [r2, #40]
+
+              /* 5. Стартиране на Linux zImage с Machine ID 901 (0x0385) */
+              mov r0, #0
+              ldr r1, =901
+              ldr r2, =0x80000100
+              b kernel_start
+
+          puts:
+              push {r4, lr}
+              mov r4, r0
+          ps_loop:
+              ldrb r0, [r4], #1
+              cmp r0, #0
+              popeq {r4, pc}
+              bl putc
+              b ps_loop
+
+          putc:
+              ldr r3, =0x01c20000
+          w0:
+              ldr r4, [r3, #0x14]
+              tst r4, #0x20
+              beq w0
+              str r0, [r3, #0x00]
+              bx lr
+
+          .ltorg
+          .align 2
+          msg_boot:
+              .asciz "\r\n[STUB-OK] Jumping to Linux 2.6.37.6 zImage...\r\n"
+
+          .align 4
+          kernel_start:
+              .incbin "linux-2.6.37.6/arch/arm/boot/zImage"
+          EOF
+
+          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
+          arm-linux-gnueabi-objcopy -O binary stub.o payload.bin
+
+          python3 - << 'EOF'
+          import struct
+
+          with open("payload.bin", "rb") as f:
+              data = f.read()
+
+          while len(data) % 4 != 0:
+              data += b"\x00"
+
+          # Точно като в работещия MTD2 файл: 16-байтов EVA хедър + TI CRC32 (#RCC)
+          load_addr = 0x80008000
+          entry_addr = 0x80008000
+
+          header = struct.pack("<IIII", 0xfeed1281, len(data), load_addr, entry_addr)
+          image = header + data
+
+          crc = 0xFFFFFFFF
+          for b in image:
+              crc ^= b
+              for _ in range(8):
+                  if crc & 1:
+                      crc = (crc >> 1) ^ 0xEDB88320
+                  else:
+                      crc >>= 1
+
+          footer = struct.pack("<II", 0x23524343, crc & 0xFFFFFFFF)
+
+          with open("mtd1", "wb") as f:
+              f.write(image + footer)
+
+          print(f"Final mtd1 size: {len(image) + 8} bytes")
+          EOF
+
+          ls -lh mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-linux-2.6.37-working-stub
+          path: mtd1
