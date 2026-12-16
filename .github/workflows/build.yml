@@ -34,7 +34,7 @@ jobs:
           sed -i 's/CONFIG_FEATURE_INETD_RPC=y/# CONFIG_FEATURE_INETD_RPC is not set/' .config
           sed -i 's/CONFIG_DATE=y/# CONFIG_DATE is not set/' .config
           sed -i 's/CONFIG_RDATE=y/# CONFIG_RDATE is not set/' .config
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu89 -fno-PIE" -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- EXTRA_CFLAGS="-std=gnu99 -fno-PIE" -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- install
 
           mkdir -p ../initramfs/{bin,sbin,etc,proc,sys,dev,tmp,mnt}
