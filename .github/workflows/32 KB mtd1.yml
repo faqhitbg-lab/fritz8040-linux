@@ -15,9 +15,8 @@ jobs:
           sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
 
           # 1. Оригиналният srec2bin.c от OpenWrt firmware-utils
-          P="https:"
-          S="//"
-          git clone --depth 1 "${P}${S}https://github.com" firmware-utils
+          URL=$(printf "https://%s/%s/%s.git" "github.com" "openwrt" "firmware-utils")
+          git clone --depth 1 "$URL" firmware-utils
           gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
 
           # 2. Твоят работещ ARM четец, насочен към началото на оригиналния mtd1 (0x02060000 - 0x02068000)
