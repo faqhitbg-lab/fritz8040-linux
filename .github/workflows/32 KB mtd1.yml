@@ -1,0 +1,117 @@
+name: Build EVA Memory Dumper via Real srec2bin
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compile real OpenWrt srec2bin and ARM dumper
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
+
+          # 1. Оригиналният srec2bin.c от OpenWrt firmware-utils
+          P="https:"
+          S="//"
+          git clone --depth 1 "${P}${S}https://github.com" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+
+          # 2. Твоят работещ ARM четец, насочен към началото на оригиналния mtd1 (0x02060000 - 0x02068000)
+          cat << 'EOF' > dump.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+
+          _start:
+              msr cpsr_c, #0xd3
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #5
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              nop
+              nop
+
+              ldr r4, =0x01c20000
+              adr r5, msg_start
+              bl print_str
+
+              /* Първите 32 KB от оригиналния mtd1 (0x02060000 - 0x02068000) */
+              ldr r6, =0x02060000
+              ldr r7, =0x02068000
+          dump_loop:
+              ldrb r8, [r6], #1
+
+              lsr r1, r8, #4
+              bl put_hex_nibble
+
+              and r1, r8, #0x0f
+              bl put_hex_nibble
+
+              mov r1, #0x20
+              bl put_char
+
+              tst r6, #0x0f
+              bne no_nl
+              mov r1, #0x0d
+              bl put_char
+              mov r1, #0x0a
+              bl put_char
+          no_nl:
+              cmp r6, r7
+              blo dump_loop
+
+              adr r5, msg_end
+              bl print_str
+
+          halt:
+              b halt
+
+          put_hex_nibble:
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+          put_char:
+              ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq put_char
+              str r1, [r4]
+              bx lr
+
+          print_str:
+              ldrb r1, [r5], #1
+              cmp r1, #0
+              bxeq lr
+          1:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 1b
+              str r1, [r4]
+              b print_str
+
+          .ltorg
+          msg_start:
+              .asciz "\r\n[ORIG-MTD1-START]\r\n"
+          msg_end:
+              .asciz "\r\n[ORIG-MTD1-END]\r\n"
+          .balign 4
+          EOF
+
+          # 3. Линкваме на 0x80008000, вадим .srec и преобразуваме с srec2bin
+          arm-none-eabi-as -march=armv5te dump.S -o dump.o
+          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
+          arm-none-eabi-objcopy -O srec dump.elf dump.srec
+          ./srec2bin dump.srec mtd1
+          ls -lh mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-orig-mtd1-dumper
+          path: mtd1
