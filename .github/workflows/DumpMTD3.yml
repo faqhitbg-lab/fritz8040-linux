@@ -1,4 +1,4 @@
-name: Build Working MTD3 Dumper (Based on MTD1 Stub)
+name: Build Working MTD3 Dumper via Real srec2bin
 
 on:
   push:
@@ -8,12 +8,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Compile Working ARM Dumper for MTD3
+      - name: Compile real OpenWrt srec2bin and ARM dumper
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi python3
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
 
+          # 1. Оригиналният srec2bin.c от OpenWrt firmware-utils (който вече работеше при теб)
+          URL=$(printf "https://%s/%s/%s.git" "github.com" "openwrt" "firmware-utils")
+          git clone --depth 1 "$URL" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+
+          # 2. Твоят работещ ARM четец, насочен към mtd3 (0x02020000 - 0x02040000)
           cat << 'EOF' > dump.S
           .syntax unified
           .arm
@@ -96,44 +102,15 @@ jobs:
           .balign 4
           EOF
 
+          # 3. Линкваме на 0x80008000, вадим .srec и преобразуваме с srec2bin
           arm-none-eabi-as -march=armv5te dump.S -o dump.o
           arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
-          arm-none-eabi-objcopy -O binary dump.elf payload.bin
-
-          python3 - << 'EOF'
-          import struct
-
-          with open("payload.bin", "rb") as f:
-              data = f.read()
-
-          while len(data) % 4 != 0:
-              data += b"\x00"
-
-          load_addr = 0x80008000
-          entry_addr = 0x80008000
-
-          header = struct.pack("<IIII", 0xfeed1281, len(data), load_addr, entry_addr)
-          image = header + data
-
-          crc = 0xFFFFFFFF
-          for b in image:
-              crc ^= b
-              for _ in range(8):
-                  if crc & 1:
-                      crc = (crc >> 1) ^ 0xEDB88320
-                  else:
-                      crc >>= 1
-
-          footer = struct.pack("<II", 0x23524343, crc & 0xFFFFFFFF)
-
-          with open("mtd1", "wb") as f:
-              f.write(image + footer)
-          EOF
-
+          arm-none-eabi-objcopy -O srec dump.elf dump.srec
+          ./srec2bin dump.srec mtd1
           ls -lh mtd1
 
       - name: Upload mtd3 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-working-mtd3-dumper
+          name: fritz8040-orig-mtd3-dumper
           path: mtd1
