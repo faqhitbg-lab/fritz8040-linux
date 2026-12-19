@@ -1,165 +1,104 @@
-name: Dump Fritz!Media 8040 MTD3 (MMU Off + UART0 Only)
+name: Build Working MTD3 Dumper (Based on MTD1 Stub)
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build-mtd3-dumper:
-    runs-on: ubuntu-22.04
-
+  build:
+    runs-on: ubuntu-latest
     steps:
-      - name: Install ARM assembler
+      - name: Compile Working ARM Dumper for MTD3
         run: |
+          set -e
           sudo apt-get update
-          sudo apt-get install -y gcc-9-arm-linux-gnueabi binutils-arm-linux-gnueabi python3
+          sudo apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi python3
 
-      - name: Create MTD3 Dumper (stub.S)
-        run: |
-          cat << 'EOF' > stub.S
+          cat << 'EOF' > dump.S
           .syntax unified
           .arm
+          .text
           .global _start
 
           _start:
-              /* 1. Забрана на прекъсванията */
               msr cpsr_c, #0xd3
-
-              /* 2. Изчистване на D-Cache (ARM926EJ-S) */
-          flush_dc:
-              mrc p15, 0, r15, c7, c14, 3
-              bne flush_dc
-
-              /* 3. Изключване на MMU, D-Cache и I-Cache, за да видим целия физически Flash */
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
               mrc p15, 0, r0, c1, c0, 0
-              bic r0, r0, #0x0001
-              bic r0, r0, #0x0004
+              bic r0, r0, #5
               bic r0, r0, #0x1000
               mcr p15, 0, r0, c1, c0, 0
-
-              mov r0, #0
-              mcr p15, 0, r0, c7, c5, 0
-              mcr p15, 0, r0, c8, c7, 0
               nop
               nop
 
-              /* 4. Вдигане на RTS/DTR и TX само за UART0 (0x01c20000) */
-              ldr r1, =0x01c20000
-              ldr r0, =0x6001
-              str r0, [r1, #0x30]
-              mov r0, #0x03
-              str r0, [r1, #0x10]
+              ldr r4, =0x01c20000
+              adr r5, msg_start
+              bl print_str
 
-              adr r0, banner_start
-              bl puts
+              /* mtd3 (0x02020000 - 0x02040000 = 128 KB) */
+              ldr r6, =0x02020000
+              ldr r7, =0x02040000
+          dump_loop:
+              ldrb r8, [r6], #1
 
-              /* 5. Четене на MTD3 от физически Flash (0x02020000 до 0x02040000) */
-              ldr r5, =0x02020000
-              ldr r6, =0x02040000
+              lsr r1, r8, #4
+              bl put_hex_nibble
 
-          line_loop:
-              cmp r5, r6
-              bge done_dump
+              and r1, r8, #0x0f
+              bl put_hex_nibble
 
-              /* Пропускане на празните 16-байтови редове (само 0xFF) */
-              ldr r0, [r5, #0]
-              ldr r1, [r5, #4]
-              and r0, r0, r1
-              ldr r1, [r5, #8]
-              and r0, r0, r1
-              ldr r1, [r5, #12]
-              and r0, r0, r1
-              cmn r0, #1
-              addeq r5, r5, #16
-              beq line_loop
+              mov r1, #0x20
+              bl put_char
 
-              mov r0, r5
-              bl put_hex32
-              mov r0, #':'
-              bl putc
-              mov r0, #' '
-              bl putc
+              tst r6, #0x0f
+              bne no_nl
+              mov r1, #0x0d
+              bl put_char
+              mov r1, #0x0a
+              bl put_char
+          no_nl:
+              cmp r6, r7
+              blo dump_loop
 
-              mov r7, #16
-          byte_loop:
-              ldrb r0, [r5], #1
-              bl put_hex8
-              mov r0, #' '
-              bl putc
-              subs r7, r7, #1
-              bne byte_loop
+              adr r5, msg_end
+              bl print_str
 
-              mov r0, #'\r'
-              bl putc
-              mov r0, #'\n'
-              bl putc
-              b line_loop
+          halt:
+              b halt
 
-          done_dump:
-              adr r0, banner_end
-              bl puts
-
-          halt_loop:
-              b halt_loop
-
-          puts:
-              push {r4, lr}
-              mov r4, r0
-          ps_loop:
-              ldrb r0, [r4], #1
-              cmp r0, #0
-              popeq {r4, pc}
-              bl putc
-              b ps_loop
-
-          put_hex32:
-              push {r4, r5, lr}
-              mov r4, r0
-              mov r5, #28
-          h32_loop:
-              mov r0, r4, lsr r5
-              and r0, r0, #0x0f
-              bl put_nibble
-              subs r5, r5, #4
-              bge h32_loop
-              pop {r4, r5, pc}
-
-          put_hex8:
-              push {r4, lr}
-              mov r4, r0
-              mov r0, r4, lsr #4
-              and r0, r0, #0x0f
-              bl put_nibble
-              mov r0, r4
-              and r0, r0, #0x0f
-              bl put_nibble
-              pop {r4, pc}
-
-          put_nibble:
-              cmp r0, #9
-              addls r0, r0, #'0'
-              addhi r0, r0, #('A' - 10)
-              b putc
-
-          putc:
-              ldr r3, =0x01c20000
-          w0:
-              ldr r4, [r3, #0x14]
-              tst r4, #0x20
-              beq w0
-              str r0, [r3, #0x00]
+          put_hex_nibble:
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+          put_char:
+              ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq put_char
+              str r1, [r4]
               bx lr
 
-          .align 2
-          banner_start:
-              .asciz "\r\n[MTD3-DUMP-START 0x02020000-0x02040000]\r\n"
-          banner_end:
-              .asciz "\r\n[MTD3-DUMP-END]\r\n"
+          print_str:
+              ldrb r1, [r5], #1
+              cmp r1, #0
+              bxeq lr
+          1:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 1b
+              str r1, [r4]
+              b print_str
+
+          .ltorg
+          msg_start:
+              .asciz "\r\n[ORIG-MTD3-START]\r\n"
+          msg_end:
+              .asciz "\r\n[ORIG-MTD3-END]\r\n"
+          .balign 4
           EOF
 
-          arm-linux-gnueabi-as -march=armv5te stub.S -o stub.o
-          arm-linux-gnueabi-objcopy -O binary stub.o payload.bin
+          arm-none-eabi-as -march=armv5te dump.S -o dump.o
+          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
+          arm-none-eabi-objcopy -O binary dump.elf payload.bin
 
           python3 - << 'EOF'
           import struct
@@ -193,8 +132,8 @@ jobs:
 
           ls -lh mtd1
 
-      - name: Upload mtd1 artifact
+      - name: Upload mtd3 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-mtd3-dumper
+          name: fritz8040-working-mtd3-dumper
           path: mtd1
