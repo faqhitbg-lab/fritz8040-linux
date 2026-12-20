@@ -1,4 +1,4 @@
-name: Build Linux 4.19 LTS (Fritz!Media 8040)
+name: Build Linux 4.19 LTS Flash (Fritz!Media 8040)
 
 on:
   workflow_dispatch:
@@ -134,5 +134,5 @@ jobs:
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-linux419-stage1
+          name: fritz8040-linux419-flash
           path: mtd1
