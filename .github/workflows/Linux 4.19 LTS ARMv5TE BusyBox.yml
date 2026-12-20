@@ -80,18 +80,19 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
 
+          # Предотвратяваме зависване при липсващи I2C разширители на DM644x EVM
+          sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
+
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,115200n8 earlyprintk=serial,ttyS0,115200 mem=64M@0x80000000 rdinit=/init"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,115200n8 earlycon=uart8250,mmio32,0x01c20000,115200n8 mem=64M@0x80000000 rdinit=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
-          ./scripts/config --enable CONFIG_DEBUG_LL
-          ./scripts/config --enable CONFIG_DEBUG_DAVINCI_DM644x_UART0
-          ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
           ./scripts/config --enable CONFIG_SERIAL_8250_DAVINCI
+          ./scripts/config --enable CONFIG_SERIAL_EARLYCON
           ./scripts/config --enable CONFIG_DEVTMPFS
           ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
           ./scripts/config --enable CONFIG_USB
