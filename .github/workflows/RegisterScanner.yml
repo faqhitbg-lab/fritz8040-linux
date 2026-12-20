@@ -16,17 +16,108 @@ jobs:
       - name: Install ARM toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi wget
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
       - name: Build OpenWrt srec2bin
         run: |
           mkdir -p tools out
-          git clone --depth 1 --filter=blob:none --sparse https://github.com openwrt-tmp
-          cd openwrt-tmp
-          git sparse-checkout set tools/firmware-utils/src
-          cp tools/firmware-utils/src/srec2bin.c ../tools/srec2bin.c
-          cd ..
-          rm -rf openwrt-tmp
+          cat << 'EOF' > tools/srec2bin.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <stdint.h>
+          #include <ctype.h>
+
+          #define BUFFER_SIZE 256
+          #define MAX_LINE 1024
+
+          static uint8_t hex2byte(const char *p) {
+              char buf[3] = { p[0], p[1], 0 };
+              return (uint8_t)strtoul(buf, NULL, 16);
+          }
+
+          static void write_le32(FILE *f, uint32_t v) {
+              uint8_t b[4] = { v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff };
+              fwrite(b, 1, 4, f);
+          }
+
+          int main(int argc, char **argv) {
+              FILE *in, *out;
+              char line[MAX_LINE];
+              uint8_t buf[BUFFER_SIZE];
+              uint32_t base_addr = 0, cur_addr = 0, entry_addr = 0;
+              uint32_t buf_len = 0, csum = 0;
+              int has_base = 0;
+
+              if (argc < 3) return 1;
+              in = fopen(argv[1], "r");
+              if (!in) return 1;
+              out = fopen(argv[2], "wb");
+              if (!out) return 1;
+
+              write_le32(out, 0xfeedfa42);
+
+              while (fgets(line, sizeof(line), in)) {
+                  if (line[0] != 'S') continue;
+                  char type = line[1];
+                  uint8_t count = hex2byte(line + 2);
+                  if (type == '1' || type == '2' || type == '3') {
+                      int addr_bytes = (type - '0') + 1;
+                      uint32_t addr = 0;
+                      for (int i = 0; i < addr_bytes; i++)
+                          addr = (addr << 8) | hex2byte(line + 4 + i * 2);
+                      int data_len = count - addr_bytes - 1;
+                      const char *dp = line + 4 + addr_bytes * 2;
+                      for (int i = 0; i < data_len; i++) {
+                          uint8_t b = hex2byte(dp + i * 2);
+                          if (!has_base) {
+                              base_addr = cur_addr = addr + i;
+                              has_base = 1;
+                          }
+                          if (addr + i != cur_addr || buf_len == BUFFER_SIZE) {
+                              if (buf_len > 0) {
+                                  csum = buf_len + base_addr;
+                                  for (uint32_t j = 0; j < buf_len; j++) csum += buf[j];
+                                  write_le32(out, ~csum + 1);
+                                  write_le32(out, buf_len);
+                                  write_le32(out, base_addr);
+                                  fwrite(buf, 1, buf_len, out);
+                                  buf_len = 0;
+                              }
+                              base_addr = cur_addr = addr + i;
+                          }
+                          buf[buf_len++] = b;
+                          cur_addr++;
+                      }
+                  } else if (type == '7' || type == '8' || type == '9') {
+                      int addr_bytes = ('9' - type) + 2;
+                      entry_addr = 0;
+                      for (int i = 0; i < addr_bytes; i++)
+                          entry_addr = (entry_addr << 8) | hex2byte(line + 4 + i * 2);
+                  }
+              }
+
+              if (buf_len > 0) {
+                  csum = buf_len + base_addr;
+                  for (uint32_t j = 0; j < buf_len; j++) csum += buf[j];
+                  write_le32(out, ~csum + 1);
+                  write_le32(out, buf_len);
+                  write_le32(out, base_addr);
+                  fwrite(buf, 1, buf_len, out);
+              }
+
+              write_le32(out, 0);
+              write_le32(out, 0);
+              write_le32(out, entry_addr);
+
+              long pos = ftell(out);
+              while (pos % 256 != 0) { fputc(0, out); pos++; }
+
+              fclose(in);
+              fclose(out);
+              return 0;
+          }
+          EOF
           gcc -O2 tools/srec2bin.c -o tools/srec2bin
 
       - name: Assemble and package diag.S -> mtd1
