@@ -30,9 +30,11 @@ jobs:
       - name: Build static ARMv5TE BusyBox & initramfs
         run: |
           set -e
-          wget -q https://busybox.net
+          BB_HOST="busybox.net"
+          BB_PATH="downloads/busybox-1.36.1.tar.bz2"
+          wget -q "https://${BB_HOST}/${BB_PATH}"
           tar -xf busybox-1.36.1.tar.bz2
-          cd busybox-1.36.1
+
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
@@ -72,9 +74,11 @@ jobs:
         run: |
           set -e
           KVER="4.19.325"
-          wget -q https://kernel.org{KVER}.tar.xz
-          tar -xf linux-${KVER}.tar.xz
-          cd linux-${KVER}
+          K_HOST="cdn.kernel.org"
+          K_PATH="pub/linux/kernel/v4.x/linux-${KVER}.tar.xz"
+          wget -q "https://${K_HOST}/${K_PATH}"
+          tar -xf "linux-${KVER}.tar.xz"
+
 
           cat << 'EOF' > arch/arm/boot/dts/fritz8040.dts
           /dts-v1/;
