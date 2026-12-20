@@ -87,7 +87,7 @@ jobs:
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,115200n8 earlycon=uart8250,mmio32,0x01c20000,115200n8 mem=64M@0x80000000 rdinit=/init"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlycon=uart8250,mmio32,0x01c20000,38400n8 mem=64M@0x80000000 rdinit=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
