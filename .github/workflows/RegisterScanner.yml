@@ -170,7 +170,7 @@ jobs:
 
           # 3. Линкваме на 0x80008000, вадим .srec и преобразуваме с srec2bin
           arm-none-eabi-as -march=armv5te dump.S -o dump.o
-          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
+          arm-none-eabi-ld -Ttext 0x80800000 -e _start dump.o -o dump.elf
           arm-none-eabi-objcopy -O srec dump.elf dump.srec
           ./srec2bin dump.srec mtd1
           ls -lh mtd1
