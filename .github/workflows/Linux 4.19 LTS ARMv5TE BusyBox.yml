@@ -1,0 +1,187 @@
+name: Build Linux 4.19 LTS Stage 1 (Fritz!Media 8040)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            gcc-arm-none-eabi binutils-arm-none-eabi \
+            cpio gzip wget git device-tree-compiler
+
+      - name: Build real OpenWrt srec2bin
+        run: |
+          set -e
+          GH="github.com"
+          ORG="openwrt"
+          REPO="firmware-utils"
+          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+
+      - name: Build static ARMv5TE BusyBox & initramfs
+        run: |
+          set -e
+          wget -q https://busybox.net
+          tar -xf busybox-1.36.1.tar.bz2
+          cd busybox-1.36.1
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            CFLAGS="-std=gnu11 -march=armv5te -mtune=arm926ej-s -O2" \
+            -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CONFIG_PREFIX=../initramfs install
+
+          cd ../initramfs
+          mkdir -p proc sys dev tmp etc mnt root
+          rm -f linuxrc
+
+          cat << 'EOF' > init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || true
+
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
+
+          echo ""
+          echo "================================================"
+          echo "  LINUX 4.19 LTS BOOTED ON FRITZ!MEDIA 8040!"
+          echo "================================================"
+          uname -a
+          free -m
+          echo ""
+
+          exec /bin/sh
+          EOF
+          chmod +x init
+          find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
+      - name: Build Linux 4.19 LTS kernel + DTB
+        run: |
+          set -e
+          KVER="4.19.325"
+          wget -q https://kernel.org{KVER}.tar.xz
+          tar -xf linux-${KVER}.tar.xz
+          cd linux-${KVER}
+
+          cat << 'EOF' > arch/arm/boot/dts/fritz8040.dts
+          /dts-v1/;
+          #include "dm6446.dtsi"
+
+          / {
+              model = "AVM FRITZ!Media 8040 (TI DM6444)";
+              compatible = "ti,dm6446-evm", "ti,dm6446";
+
+              chosen {
+                  bootargs = "console=ttyS0,38400n8 earlycon=uart8250,mmio32,0x01c20000,38400n8 rdinit=/init";
+                  stdout-path = "serial0:38400n8";
+              };
+
+              memory@80000000 {
+                  device_type = "memory";
+                  reg = <0x80000000 0x04000000>;
+              };
+          };
+
+          &serial0 {
+              status = "okay";
+              uart-has-rtscts;
+          };
+
+          &mdio {
+              status = "okay";
+              ethphy1: ethernet-phy@1 {
+                  reg = <1>;
+              };
+          };
+
+          &emac {
+              status = "okay";
+              phy-handle = <&ethphy1>;
+              local-mac-address = [00 1f 3f a1 b0 48];
+          };
+          EOF
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          ./scripts/config --enable CONFIG_ARM_APPENDED_DTB
+          ./scripts/config --enable CONFIG_ARM_ATAG_DTB_COMPAT
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          ./scripts/config --enable CONFIG_SERIAL_8250_DAVINCI
+          ./scripts/config --enable CONFIG_SERIAL_OF_PLATFORM
+          ./scripts/config --enable CONFIG_EARLY_PRINTK
+          ./scripts/config --enable CONFIG_DEVTMPFS
+          ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
+          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --enable CONFIG_USB_SUPPORT
+          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_MUSB_HOST
+          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --enable CONFIG_USB_STORAGE
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            zImage -j$(nproc)
+
+          cpp -nostdinc -I include -I arch/arm/boot/dts -undef -x assembler-with-cpp \
+            arch/arm/boot/dts/fritz8040.dts > fritz8040.dts.tmp
+          dtc -I dts -O dtb -o arch/arm/boot/dts/fritz8040.dtb fritz8040.dts.tmp
+
+          cat arch/arm/boot/zImage arch/arm/boot/dts/fritz8040.dtb > ../zImage-dtb
+
+      - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
+        run: |
+          set -e
+          cat << 'EOF' > stub.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+          _start:
+              msr cpsr_c, #0xd3
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #5
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              nop
+              nop
+              mov r0, #0
+              mvn r1, #0
+              mov r2, #0
+              b kernel_start
+          .align 5
+          kernel_start:
+              .incbin "zImage-dtb"
+          EOF
+
+          arm-none-eabi-as -march=armv5te stub.S -o stub.o
+          arm-none-eabi-ld -Ttext 0x80800000 -e _start stub.o -o stub.elf
+          arm-none-eabi-objcopy -O srec stub.elf stub.srec
+          ./srec2bin stub.srec mtd1
+          ls -lh mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-linux419-stage1
+          path: mtd1
