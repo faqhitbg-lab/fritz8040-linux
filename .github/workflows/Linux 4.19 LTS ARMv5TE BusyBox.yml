@@ -1,4 +1,4 @@
-name: Build Linux 4.19 LTS Stage 1 (Fritz!Media 8040)
+name: Build Linux 4.19 LTS (Fritz!Media 8040)
 
 on:
   workflow_dispatch:
@@ -54,18 +54,10 @@ jobs:
           mount -t proc none /proc
           mount -t sysfs none /sys
           mount -t devtmpfs none /dev || true
-
-          ifconfig lo 127.0.0.1 up
-          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
-
           echo ""
-          echo "================================================"
-          echo "  LINUX 4.19 LTS BOOTED ON FRITZ!MEDIA 8040!"
-          echo "================================================"
+          echo "=== LINUX 4.19 BOOTED ON FRITZ!MEDIA 8040 ==="
           uname -a
           free -m
-          echo ""
-
           exec /bin/sh
           EOF
           chmod +x init
@@ -80,14 +72,14 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
 
-          # Предотвратяваме зависване при липсващи I2C разширители на DM644x EVM
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
+          sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 earlycon=uart8250,mmio32,0x01c20000,38400n8 mem=64M@0x80000000 rdinit=/init"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,115200n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
@@ -95,12 +87,6 @@ jobs:
           ./scripts/config --enable CONFIG_SERIAL_EARLYCON
           ./scripts/config --enable CONFIG_DEVTMPFS
           ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
-          ./scripts/config --enable CONFIG_USB
-          ./scripts/config --enable CONFIG_USB_SUPPORT
-          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
-          ./scripts/config --enable CONFIG_USB_MUSB_HOST
-          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
-          ./scripts/config --enable CONFIG_USB_STORAGE
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
 
