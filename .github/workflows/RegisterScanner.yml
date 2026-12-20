@@ -1,0 +1,39 @@
+name: Build DM6444 Register Scanner (srec2bin)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-diag:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi wget
+
+      - name: Build OpenWrt srec2bin
+        run: |
+          mkdir -p tools out
+          wget -q https://githubusercontent.com -O tools/srec2bin.c
+          gcc -O2 tools/srec2bin.c -o tools/srec2bin
+
+      - name: Assemble and package diag.S -> mtd1
+        run: |
+          arm-linux-gnueabi-as -march=armv5te diag.S -o diag.o
+          arm-linux-gnueabi-ld -Ttext=0x80800000 diag.o -o diag.elf
+          arm-linux-gnueabi-objcopy -O srec diag.elf diag.srec
+          ./tools/srec2bin diag.srec out/mtd1
+          ls -lh out/mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-diag-mtd1
+          path: out/mtd1
