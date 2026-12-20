@@ -120,7 +120,7 @@ jobs:
           EOF
           gcc -O2 tools/srec2bin.c -o tools/srec2bin
 
-      - name: Create, assemble and package diag.S -> mtd1
+            - name: Create, assemble and package diag.S -> mtd1
         run: |
           cat << 'EOF' > diag.S
           .syntax unified
@@ -144,28 +144,28 @@ jobs:
               orr r0, r0, #0xC0
               msr cpsr_c, r0
 
-              adr r0, str_banner
+              ldr r0, =str_banner
               bl print_str
 
               /* 1. SYSTEM CONTROL */
-              adr r0, str_sys
+              ldr r0, =str_sys
               bl print_str
 
               ldr r4, =SYS_BASE
-              adr r0, str_pm0
+              ldr r0, =str_pm0
               ldr r1, [r4, #0x00]
               bl print_reg
 
-              adr r0, str_pm1
+              ldr r0, =str_pm1
               ldr r1, [r4, #0x04]
               bl print_reg
 
-              adr r0, str_vdd
+              ldr r0, =str_vdd
               ldr r1, [r4, #0x48]
               bl print_reg
 
               /* 2. PSC MDSTAT 00..40 */
-              adr r0, str_psc
+              ldr r0, =str_psc
               bl print_str
 
               ldr r4, =PSC_MDSTAT
@@ -184,92 +184,92 @@ jobs:
               and r1, r5, #3
               cmp r1, #0
               bne psc_next
-              adr r0, str_nl
+              ldr r0, =str_nl
               bl print_str
           psc_next:
               cmp r5, #41
               blt psc_loop
 
-              adr r0, str_nl
+              ldr r0, =str_nl
               bl print_str
 
               /* 3. GPIO BANKS */
-              adr r0, str_gpio
+              ldr r0, =str_gpio
               bl print_str
 
               ldr r4, =GPIO_BASE
-              adr r0, str_g01_dir
+              ldr r0, =str_g01_dir
               ldr r1, [r4, #0x10]
               bl print_reg
-              adr r0, str_g01_out
+              ldr r0, =str_g01_out
               ldr r1, [r4, #0x14]
               bl print_reg
-              adr r0, str_g01_in
+              ldr r0, =str_g01_in
               ldr r1, [r4, #0x20]
               bl print_reg
 
-              adr r0, str_g23_dir
+              ldr r0, =str_g23_dir
               ldr r1, [r4, #0x38]
               bl print_reg
-              adr r0, str_g23_out
+              ldr r0, =str_g23_out
               ldr r1, [r4, #0x3C]
               bl print_reg
-              adr r0, str_g23_in
+              ldr r0, =str_g23_in
               ldr r1, [r4, #0x48]
               bl print_reg
 
-              adr r0, str_g45_dir
+              ldr r0, =str_g45_dir
               ldr r1, [r4, #0x60]
               bl print_reg
-              adr r0, str_g45_out
+              ldr r0, =str_g45_out
               ldr r1, [r4, #0x64]
               bl print_reg
-              adr r0, str_g45_in
+              ldr r0, =str_g45_in
               ldr r1, [r4, #0x70]
               bl print_reg
 
               /* 4. VPBE / OSD / VENC */
-              adr r0, str_vpbe
+              ldr r0, =str_vpbe
               bl print_str
 
               ldr r4, =OSD_BASE
-              adr r0, str_osd_mode
+              ldr r0, =str_osd_mode
               ldr r1, [r4, #0x00]
               bl print_reg
-              adr r0, str_osd_vid0
+              ldr r0, =str_osd_vid0
               ldr r1, [r4, #0x04]
               bl print_reg
-              adr r0, str_osd_osd0
+              ldr r0, =str_osd_osd0
               ldr r1, [r4, #0x08]
               bl print_reg
-              adr r0, str_osd_addr
+              ldr r0, =str_osd_addr
               ldr r1, [r4, #0x2C]
               bl print_reg
 
               ldr r4, =VENC_BASE
-              adr r0, str_venc_vmod
+              ldr r0, =str_venc_vmod
               ldr r1, [r4, #0x00]
               bl print_reg
-              adr r0, str_venc_dactst
+              ldr r0, =str_venc_dactst
               ldr r1, [r4, #0xC4]
               bl print_reg
 
               /* 5. MDIO */
-              adr r0, str_mdio
+              ldr r0, =str_mdio
               bl print_str
 
               ldr r4, =MDIO_BASE
-              adr r0, str_mdio_ctrl
+              ldr r0, =str_mdio_ctrl
               ldr r1, [r4, #0x04]
               bl print_reg
-              adr r0, str_mdio_alive
+              ldr r0, =str_mdio_alive
               ldr r1, [r4, #0x08]
               bl print_reg
-              adr r0, str_mdio_link
+              ldr r0, =str_mdio_link
               ldr r1, [r4, #0x0C]
               bl print_reg
 
-              adr r0, str_done
+              ldr r0, =str_done
               bl print_str
 
           halt_loop:
@@ -281,7 +281,7 @@ jobs:
               bl print_str
               mov r0, r4
               bl print_hex32
-              adr r0, str_nl
+              ldr r0, =str_nl
               bl print_str
               pop {r4, pc}
 
@@ -334,8 +334,11 @@ jobs:
               ldr r3, [r2, #UART0_LSR]
               tst r3, #0x20
               beq 1b
-          str r0, [r2, #UART0_THR]
-          bx lr
+              str r0, [r2, #UART0_THR]
+              bx lr
+
+          .ltorg
+
           str_banner:     .asciz "\r\n=== DM6444 HARDWARE REGISTER DUMP ===\r\n"
           str_sys:        .asciz "\r\n[SYSCTRL]\r\n"
           str_pm0:        .asciz "PINMUX0      = 0x"
@@ -367,11 +370,13 @@ jobs:
           str_nl:         .asciz "\r\n"
           .align 4
           EOF
+
           arm-linux-gnueabi-as -march=armv5te diag.S -o diag.o
           arm-linux-gnueabi-ld -Ttext=0x80800000 diag.o -o diag.elf
           arm-linux-gnueabi-objcopy -O srec diag.elf diag.srec
           ./tools/srec2bin diag.srec out/mtd1
           ls -lh out/mtd1
+
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
