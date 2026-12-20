@@ -26,7 +26,6 @@ jobs:
           #include <stdlib.h>
           #include <string.h>
           #include <stdint.h>
-          #include <ctype.h>
 
           #define BUFFER_SIZE 256
           #define MAX_LINE 1024
@@ -51,9 +50,8 @@ jobs:
 
               if (argc < 3) return 1;
               in = fopen(argv[1], "r");
-              if (!in) return 1;
               out = fopen(argv[2], "wb");
-              if (!out) return 1;
+              if (!in || !out) return 1;
 
               write_le32(out, 0xfeedfa42);
 
@@ -70,10 +68,7 @@ jobs:
                       const char *dp = line + 4 + addr_bytes * 2;
                       for (int i = 0; i < data_len; i++) {
                           uint8_t b = hex2byte(dp + i * 2);
-                          if (!has_base) {
-                              base_addr = cur_addr = addr + i;
-                              has_base = 1;
-                          }
+                          if (!has_base) { base_addr = cur_addr = addr + i; has_base = 1; }
                           if (addr + i != cur_addr || buf_len == BUFFER_SIZE) {
                               if (buf_len > 0) {
                                   csum = buf_len + base_addr;
@@ -109,18 +104,15 @@ jobs:
               write_le32(out, 0);
               write_le32(out, 0);
               write_le32(out, entry_addr);
-
               long pos = ftell(out);
               while (pos % 256 != 0) { fputc(0, out); pos++; }
-
               fclose(in);
               fclose(out);
               return 0;
           }
           EOF
           gcc -O2 tools/srec2bin.c -o tools/srec2bin
-
-            - name: Create, assemble and package diag.S -> mtd1
+      - name: Create, assemble and package diag.S -> mtd1
         run: |
           cat << 'EOF' > diag.S
           .syntax unified
@@ -129,9 +121,6 @@ jobs:
           .global _start
 
           .equ UART0_BASE,   0x01C20000
-          .equ UART0_THR,    0x00
-          .equ UART0_LSR,    0x14
-
           .equ SYS_BASE,     0x01C40000
           .equ PSC_MDSTAT,   0x01C41800
           .equ GPIO_BASE,    0x01C67000
@@ -147,27 +136,19 @@ jobs:
               ldr r0, =str_banner
               bl print_str
 
-              /* 1. SYSTEM CONTROL */
-              ldr r0, =str_sys
-              bl print_str
-
               ldr r4, =SYS_BASE
               ldr r0, =str_pm0
               ldr r1, [r4, #0x00]
               bl print_reg
-
               ldr r0, =str_pm1
               ldr r1, [r4, #0x04]
               bl print_reg
-
               ldr r0, =str_vdd
               ldr r1, [r4, #0x48]
               bl print_reg
 
-              /* 2. PSC MDSTAT 00..40 */
               ldr r0, =str_psc
               bl print_str
-
               ldr r4, =PSC_MDSTAT
               mov r5, #0
           psc_loop:
@@ -179,7 +160,6 @@ jobs:
               bl print_hex32
               mov r0, #' '
               bl putc
-
               add r5, r5, #1
               and r1, r5, #3
               cmp r1, #0
@@ -192,11 +172,6 @@ jobs:
 
               ldr r0, =str_nl
               bl print_str
-
-              /* 3. GPIO BANKS */
-              ldr r0, =str_gpio
-              bl print_str
-
               ldr r4, =GPIO_BASE
               ldr r0, =str_g01_dir
               ldr r1, [r4, #0x10]
@@ -207,7 +182,6 @@ jobs:
               ldr r0, =str_g01_in
               ldr r1, [r4, #0x20]
               bl print_reg
-
               ldr r0, =str_g23_dir
               ldr r1, [r4, #0x38]
               bl print_reg
@@ -217,7 +191,6 @@ jobs:
               ldr r0, =str_g23_in
               ldr r1, [r4, #0x48]
               bl print_reg
-
               ldr r0, =str_g45_dir
               ldr r1, [r4, #0x60]
               bl print_reg
@@ -227,10 +200,6 @@ jobs:
               ldr r0, =str_g45_in
               ldr r1, [r4, #0x70]
               bl print_reg
-
-              /* 4. VPBE / OSD / VENC */
-              ldr r0, =str_vpbe
-              bl print_str
 
               ldr r4, =OSD_BASE
               ldr r0, =str_osd_mode
@@ -254,10 +223,6 @@ jobs:
               ldr r1, [r4, #0xC4]
               bl print_reg
 
-              /* 5. MDIO */
-              ldr r0, =str_mdio
-              bl print_str
-
               ldr r4, =MDIO_BASE
               ldr r0, =str_mdio_ctrl
               ldr r1, [r4, #0x04]
@@ -271,9 +236,8 @@ jobs:
 
               ldr r0, =str_done
               bl print_str
-
-          halt_loop:
-              b halt_loop
+          halt:
+              b halt
 
           print_reg:
               push {r4, lr}
@@ -288,21 +252,18 @@ jobs:
           print_str:
               push {r4, lr}
               mov r4, r0
-          1:
-              ldrb r0, [r4], #1
+          1:  ldrb r0, [r4], #1
               cmp r0, #0
               beq 2f
               bl putc
               b 1b
-          2:
-              pop {r4, pc}
+          2:  pop {r4, pc}
 
           print_hex32:
               push {r4, r5, lr}
               mov r4, r0
               mov r5, #28
-          1:
-              mov r0, r4, lsr r5
+          1:  mov r0, r4, lsr r5
               and r0, r0, #0x0F
               cmp r0, #10
               addlt r0, r0, #'0'
@@ -330,22 +291,19 @@ jobs:
 
           putc:
               ldr r2, =UART0_BASE
-          1:
-              ldr r3, [r2, #UART0_LSR]
+          1:  ldr r3, [r2, #0x14]
               tst r3, #0x20
               beq 1b
-              str r0, [r2, #UART0_THR]
+              str r0, [r2, #0x00]
               bx lr
 
           .ltorg
 
-          str_banner:     .asciz "\r\n=== DM6444 HARDWARE REGISTER DUMP ===\r\n"
-          str_sys:        .asciz "\r\n[SYSCTRL]\r\n"
+          str_banner:     .asciz "\r\n=== DM6444 DUMP ===\r\n"
           str_pm0:        .asciz "PINMUX0      = 0x"
           str_pm1:        .asciz "PINMUX1      = 0x"
           str_vdd:        .asciz "VDD3P3V_PWDN = 0x"
-          str_psc:        .asciz "\r\n[PSC MDSTAT 00..40]\r\n"
-          str_gpio:       .asciz "\r\n[GPIO]\r\n"
+          str_psc:        .asciz "\r\n[PSC MDSTAT]\r\n"
           str_g01_dir:    .asciz "GPIO01_DIR   = 0x"
           str_g01_out:    .asciz "GPIO01_OUT   = 0x"
           str_g01_in:     .asciz "GPIO01_IN    = 0x"
@@ -355,18 +313,16 @@ jobs:
           str_g45_dir:    .asciz "GPIO45_DIR   = 0x"
           str_g45_out:    .asciz "GPIO45_OUT   = 0x"
           str_g45_in:     .asciz "GPIO45_IN    = 0x"
-          str_vpbe:       .asciz "\r\n[VPBE / OSD / VENC]\r\n"
           str_osd_mode:   .asciz "OSD_MODE     = 0x"
           str_osd_vid0:   .asciz "OSD_VIDWINMD = 0x"
           str_osd_osd0:   .asciz "OSD_OSDWIN0MD= 0x"
           str_osd_addr:   .asciz "OSD_OSD0ADDR = 0x"
           str_venc_vmod:  .asciz "VENC_VMOD    = 0x"
           str_venc_dactst:.asciz "VENC_DACTST  = 0x"
-          str_mdio:       .asciz "\r\n[MDIO]\r\n"
           str_mdio_ctrl:  .asciz "MDIO_CONTROL = 0x"
           str_mdio_alive: .asciz "MDIO_ALIVE   = 0x"
           str_mdio_link:  .asciz "MDIO_LINK    = 0x"
-          str_done:       .asciz "\r\n=== DUMP COMPLETE ===\r\n"
+          str_done:       .asciz "\r\n=== DONE ===\r\n"
           str_nl:         .asciz "\r\n"
           .align 4
           EOF
@@ -375,10 +331,9 @@ jobs:
           arm-linux-gnueabi-ld -Ttext=0x80800000 diag.o -o diag.elf
           arm-linux-gnueabi-objcopy -O srec diag.elf diag.srec
           ./tools/srec2bin diag.srec out/mtd1
-          ls -lh out/mtd1
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-         name: fritz8040-diag-mtd1
-         path: out/mtd1
+          name: fritz8040-diag-mtd1
+          path: out/mtd1
