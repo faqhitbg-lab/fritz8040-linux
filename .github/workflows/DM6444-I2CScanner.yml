@@ -1,0 +1,170 @@
+name: Build DM6444 I2C Scanner
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compile real OpenWrt srec2bin and DM6444 I2C Scanner
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
+
+          GH="github.com"
+          ORG="openwrt"
+          REPO="firmware-utils"
+          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+
+          cat << 'EOF' > dump.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+
+          .equ UART0_BASE, 0x01c20000
+          .equ I2C_BASE,   0x01c21000
+
+          /* DM644x I2C регистри */
+          .equ ICSTR,      0x08
+          .equ ICCNT,      0x14
+          .equ ICDRR,      0x18
+          .equ ICSAR,      0x1C
+          .equ ICDXR,      0x20
+          .equ ICMDR,      0x24
+          .equ ICPSC,      0x30
+          .equ ICCLKL,     0x0C
+          .equ ICCLKH,     0x10
+
+          _start:
+              msr cpsr_c, #0xd3
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #5
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              nop
+              nop
+
+              ldr r4, =UART0_BASE
+              ldr r5, =msg_start
+              bl print_str
+
+              /* Инициализираме I2C контролера (~100 kHz от 27 MHz AUXCLK) */
+              ldr r6, =I2C_BASE
+              mov r0, #0
+              str r0, [r6, #ICMDR]        /* Reset I2C */
+              mov r0, #2
+              str r0, [r6, #ICPSC]        /* Prescaler = 2 -> 9 MHz */
+              mov r0, #40
+              str r0, [r6, #ICCLKL]
+              str r0, [r6, #ICCLKH]
+              mov r0, #0x20
+              str r0, [r6, #ICMDR]        /* Release from reset (IRS=1) */
+
+              mov r7, #0x03               /* Начален 7-битов I2C адрес */
+          scan_loop:
+              /* Изчистваме флаговете на статуса */
+              ldr r0, =0xFFFF
+              str r0, [r6, #ICSTR]
+
+              str r7, [r6, #ICSAR]        /* Задаваме slave адрес */
+              mov r0, #1
+              str r0, [r6, #ICCNT]        /* 1 байт за четене */
+
+              /* Master Receiver, STT + STP + IRS (0x2420) */
+              ldr r0, =0x2420
+              str r0, [r6, #ICMDR]
+
+              /* Изчакваме ARDY (bit 2) или NACK (bit 1) с таймаут */
+              ldr r8, =50000
+          wait_i2c:
+              ldr r0, [r6, #ICSTR]
+              tst r0, #0x06               /* ARDY (0x04) или NACK (0x02) */
+              bne check_ack
+              subs r8, r8, #1
+              bne wait_i2c
+              b next_addr
+
+          check_ack:
+              tst r0, #0x02               /* Ако NACK=1 -> няма устройство */
+              bne next_addr
+
+              /* Имаме ACK! Отпечатваме адреса в hex */
+              mov r8, r7
+              bl print_hex8
+
+          next_addr:
+              /* Кратка пауза преди следващия адрес */
+              mov r8, #2000
+          delay_loop:
+              subs r8, r8, #1
+              bne delay_loop
+
+              add r7, r7, #1
+              cmp r7, #0x78
+              blo scan_loop
+
+              ldr r5, =msg_end
+              bl print_str
+
+          halt:
+              b halt
+
+          print_hex8:
+              mov r9, lr
+              lsr r1, r8, #4
+              and r1, r1, #0x0f
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+              bl put_char
+              and r1, r8, #0x0f
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+              bl put_char
+              mov r1, #0x20
+              bl put_char
+              bx r9
+
+          put_char:
+              ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq put_char
+              str r1, [r4]
+              bx lr
+
+          print_str:
+              ldrb r1, [r5], #1
+              cmp r1, #0
+              bxeq lr
+          1:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 1b
+              str r1, [r4]
+              b print_str
+
+          .ltorg
+          msg_start: .asciz "\r\n[I2C-FOUND]: "
+          msg_end:   .asciz "\r\n[I2C-END]\r\n"
+          .balign 4
+          EOF
+
+          arm-none-eabi-as -march=armv5te dump.S -o dump.o
+          arm-none-eabi-ld -Ttext 0x80800000 -e _start dump.o -o dump.elf
+          arm-none-eabi-objcopy -O srec dump.elf dump.srec
+          ./srec2bin dump.srec mtd1
+          ls -lh mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-i2c-scanner
+          path: mtd1
