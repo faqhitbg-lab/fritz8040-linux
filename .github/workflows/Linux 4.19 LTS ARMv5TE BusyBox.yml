@@ -16,7 +16,7 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
             gcc-arm-none-eabi binutils-arm-none-eabi \
-            cpio gzip wget git device-tree-compiler
+            cpio gzip wget git
 
       - name: Build real OpenWrt srec2bin
         run: |
@@ -70,7 +70,7 @@ jobs:
           EOF
           chmod +x init
           find . -print0 | cpio --null -ov --format=newc | gzip -9 > ../initramfs.cpio.gz
-      - name: Build Linux 4.19 LTS kernel + DTB
+      - name: Build Linux 4.19 LTS kernel
         run: |
           set -e
           KVER="4.19.325"
@@ -80,54 +80,15 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
 
-          cat << 'EOF' > arch/arm/boot/dts/fritz8040.dts
-          /dts-v1/;
-          #include "dm6446.dtsi"
-
-          / {
-              model = "AVM FRITZ!Media 8040 (TI DM6444)";
-              compatible = "ti,dm6446-evm", "ti,dm6446";
-
-              chosen {
-                  bootargs = "console=ttyS0,38400n8 earlycon=uart8250,mmio32,0x01c20000,38400n8 rdinit=/init";
-                  stdout-path = "serial0:38400n8";
-              };
-
-              memory@80000000 {
-                  device_type = "memory";
-                  reg = <0x80000000 0x04000000>;
-              };
-          };
-
-          &serial0 {
-              status = "okay";
-              uart-has-rtscts;
-          };
-
-          &mdio {
-              status = "okay";
-              ethphy1: ethernet-phy@1 {
-                  reg = <1>;
-              };
-          };
-
-          &emac {
-              status = "okay";
-              phy-handle = <&ethphy1>;
-              local-mac-address = [00 1f 3f a1 b0 48];
-          };
-          EOF
-
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
-          ./scripts/config --enable CONFIG_ARM_APPENDED_DTB
-          ./scripts/config --enable CONFIG_ARM_ATAG_DTB_COMPAT
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "../initramfs.cpio.gz"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,38400n8 mem=64M@0x80000000 earlyprintk rdinit=/init"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
           ./scripts/config --enable CONFIG_SERIAL_8250_DAVINCI
-          ./scripts/config --enable CONFIG_SERIAL_OF_PLATFORM
           ./scripts/config --enable CONFIG_EARLY_PRINTK
           ./scripts/config --enable CONFIG_DEVTMPFS
           ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
@@ -144,11 +105,7 @@ jobs:
             KCFLAGS="-std=gnu11 -Wno-error" \
             zImage -j$(nproc)
 
-          cpp -nostdinc -I include -I arch/arm/boot/dts -undef -x assembler-with-cpp \
-            arch/arm/boot/dts/fritz8040.dts > fritz8040.dts.tmp
-          dtc -I dts -O dtb -o arch/arm/boot/dts/fritz8040.dtb fritz8040.dts.tmp
-
-          cat arch/arm/boot/zImage arch/arm/boot/dts/fritz8040.dtb > ../zImage-dtb
+          cp arch/arm/boot/zImage ../zImage-final
 
       - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
         run: |
@@ -170,12 +127,13 @@ jobs:
               nop
               nop
               mov r0, #0
-              mvn r1, #0
+              ldr r1, =901
               mov r2, #0
               b kernel_start
+          .ltorg
           .align 5
           kernel_start:
-              .incbin "zImage-dtb"
+              .incbin "zImage-final"
           EOF
 
           arm-none-eabi-as -march=armv5te stub.S -o stub.o
