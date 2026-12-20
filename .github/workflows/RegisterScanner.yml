@@ -1,339 +1,182 @@
-name: Build DM6444 Register Scanner (srec2bin)
+name: Build DM6444 Register Scanner
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build-diag:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install ARM toolchain
+      - name: Compile real OpenWrt srec2bin and DM6444 Register Scanner
         run: |
+          set -e
           sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+          sudo apt-get install -y gcc gcc-arm-none-eabi binutils-arm-none-eabi git
 
-      - name: Build OpenWrt srec2bin
-        run: |
-          mkdir -p tools out
-          cat << 'EOF' > tools/srec2bin.c
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <stdint.h>
+          # 1. Истинският srec2bin.c от openwrt/firmware-utils
+          GH="github.com"
+          ORG="openwrt"
+          REPO="firmware-utils"
+          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
 
-          #define BUFFER_SIZE 256
-          #define MAX_LINE 1024
-
-          static uint8_t hex2byte(const char *p) {
-              char buf[3] = { p[0], p[1], 0 };
-              return (uint8_t)strtoul(buf, NULL, 16);
-          }
-
-          static void write_le32(FILE *f, uint32_t v) {
-              uint8_t b[4] = { v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff };
-              fwrite(b, 1, 4, f);
-          }
-
-          int main(int argc, char **argv) {
-              FILE *in, *out;
-              char line[MAX_LINE];
-              uint8_t buf[BUFFER_SIZE];
-              uint32_t base_addr = 0, cur_addr = 0, entry_addr = 0;
-              uint32_t buf_len = 0, csum = 0;
-              int has_base = 0;
-
-              if (argc < 3) return 1;
-              in = fopen(argv[1], "r");
-              out = fopen(argv[2], "wb");
-              if (!in || !out) return 1;
-
-              write_le32(out, 0xfeedfa42);
-
-              while (fgets(line, sizeof(line), in)) {
-                  if (line[0] != 'S') continue;
-                  char type = line[1];
-                  uint8_t count = hex2byte(line + 2);
-                  if (type == '1' || type == '2' || type == '3') {
-                      int addr_bytes = (type - '0') + 1;
-                      uint32_t addr = 0;
-                      for (int i = 0; i < addr_bytes; i++)
-                          addr = (addr << 8) | hex2byte(line + 4 + i * 2);
-                      int data_len = count - addr_bytes - 1;
-                      const char *dp = line + 4 + addr_bytes * 2;
-                      for (int i = 0; i < data_len; i++) {
-                          uint8_t b = hex2byte(dp + i * 2);
-                          if (!has_base) { base_addr = cur_addr = addr + i; has_base = 1; }
-                          if (addr + i != cur_addr || buf_len == BUFFER_SIZE) {
-                              if (buf_len > 0) {
-                                  csum = buf_len + base_addr;
-                                  for (uint32_t j = 0; j < buf_len; j++) csum += buf[j];
-                                  write_le32(out, ~csum + 1);
-                                  write_le32(out, buf_len);
-                                  write_le32(out, base_addr);
-                                  fwrite(buf, 1, buf_len, out);
-                                  buf_len = 0;
-                              }
-                              base_addr = cur_addr = addr + i;
-                          }
-                          buf[buf_len++] = b;
-                          cur_addr++;
-                      }
-                  } else if (type == '7' || type == '8' || type == '9') {
-                      int addr_bytes = ('9' - type) + 2;
-                      entry_addr = 0;
-                      for (int i = 0; i < addr_bytes; i++)
-                          entry_addr = (entry_addr << 8) | hex2byte(line + 4 + i * 2);
-                  }
-              }
-
-              if (buf_len > 0) {
-                  csum = buf_len + base_addr;
-                  for (uint32_t j = 0; j < buf_len; j++) csum += buf[j];
-                  write_le32(out, ~csum + 1);
-                  write_le32(out, buf_len);
-                  write_le32(out, base_addr);
-                  fwrite(buf, 1, buf_len, out);
-              }
-
-              write_le32(out, 0);
-              write_le32(out, 0);
-              write_le32(out, entry_addr);
-              long pos = ftell(out);
-              while (pos % 256 != 0) { fputc(0, out); pos++; }
-              fclose(in);
-              fclose(out);
-              return 0;
-          }
-          EOF
-          gcc -O2 tools/srec2bin.c -o tools/srec2bin
-      - name: Create, assemble and package diag.S -> mtd1
-        run: |
-          cat << 'EOF' > diag.S
+          # 2. Създаваме ARM скенер на регистрите
+          cat << 'EOF' > dump.S
           .syntax unified
           .arm
-          .section .text
+          .text
           .global _start
 
-          .equ UART0_BASE,   0x01C20000
-          .equ SYS_BASE,     0x01C40000
-          .equ PSC_MDSTAT,   0x01C41800
-          .equ GPIO_BASE,    0x01C67000
-          .equ VENC_BASE,    0x01C72400
-          .equ OSD_BASE,     0x01C72600
-          .equ MDIO_BASE,    0x01C84000
-
           _start:
-              mrs r0, cpsr
-              orr r0, r0, #0xC0
-              msr cpsr_c, r0
+              msr cpsr_c, #0xd3
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #5
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              nop
+              nop
 
-              ldr r0, =str_banner
+              ldr r4, =0x01c20000
+              ldr r5, =msg_start
               bl print_str
 
-              ldr r4, =SYS_BASE
-              ldr r0, =str_pm0
-              ldr r1, [r4, #0x00]
-              bl print_reg
-              ldr r0, =str_pm1
-              ldr r1, [r4, #0x04]
-              bl print_reg
-              ldr r0, =str_vdd
-              ldr r1, [r4, #0x48]
-              bl print_reg
-
-              ldr r0, =str_psc
+              /* SYSCTRL (PINMUX0, PINMUX1, VDD3P3V_PWDN) */
+              ldr r6, =0x01c40000
+              ldr r5, =msg_sys
               bl print_str
-              ldr r4, =PSC_MDSTAT
-              mov r5, #0
-          psc_loop:
-              mov r0, r5
-              bl print_hex8
-              mov r0, #':'
-              bl putc
-              ldr r0, [r4, r5, lsl #2]
+              ldr r8, [r6, #0x00]
               bl print_hex32
-              mov r0, #' '
-              bl putc
-              add r5, r5, #1
-              and r1, r5, #3
-              cmp r1, #0
-              bne psc_next
-              ldr r0, =str_nl
+              ldr r8, [r6, #0x04]
+              bl print_hex32
+              ldr r8, [r6, #0x48]
+              bl print_hex32
+
+              /* PSC MDSTAT 0..40 */
+              ldr r5, =msg_psc
               bl print_str
-          psc_next:
-              cmp r5, #41
-              blt psc_loop
+              ldr r6, =0x01c41800
+              mov r7, #0
+          psc_loop:
+              ldr r8, [r6, r7, lsl #2]
+              bl print_hex32
+              add r7, r7, #1
+              cmp r7, #41
+              blo psc_loop
 
-              ldr r0, =str_nl
+              /* GPIO (01, 23, 45: DIR, OUT, IN) */
+              ldr r5, =msg_gpio
               bl print_str
-              ldr r4, =GPIO_BASE
-              ldr r0, =str_g01_dir
-              ldr r1, [r4, #0x10]
-              bl print_reg
-              ldr r0, =str_g01_out
-              ldr r1, [r4, #0x14]
-              bl print_reg
-              ldr r0, =str_g01_in
-              ldr r1, [r4, #0x20]
-              bl print_reg
-              ldr r0, =str_g23_dir
-              ldr r1, [r4, #0x38]
-              bl print_reg
-              ldr r0, =str_g23_out
-              ldr r1, [r4, #0x3C]
-              bl print_reg
-              ldr r0, =str_g23_in
-              ldr r1, [r4, #0x48]
-              bl print_reg
-              ldr r0, =str_g45_dir
-              ldr r1, [r4, #0x60]
-              bl print_reg
-              ldr r0, =str_g45_out
-              ldr r1, [r4, #0x64]
-              bl print_reg
-              ldr r0, =str_g45_in
-              ldr r1, [r4, #0x70]
-              bl print_reg
+              ldr r6, =0x01c67000
+              ldr r8, [r6, #0x10]
+              bl print_hex32
+              ldr r8, [r6, #0x14]
+              bl print_hex32
+              ldr r8, [r6, #0x20]
+              bl print_hex32
+              ldr r8, [r6, #0x38]
+              bl print_hex32
+              ldr r8, [r6, #0x3c]
+              bl print_hex32
+              ldr r8, [r6, #0x48]
+              bl print_hex32
+              ldr r8, [r6, #0x60]
+              bl print_hex32
+              ldr r8, [r6, #0x64]
+              bl print_hex32
+              ldr r8, [r6, #0x70]
+              bl print_hex32
 
-              ldr r4, =OSD_BASE
-              ldr r0, =str_osd_mode
-              ldr r1, [r4, #0x00]
-              bl print_reg
-              ldr r0, =str_osd_vid0
-              ldr r1, [r4, #0x04]
-              bl print_reg
-              ldr r0, =str_osd_osd0
-              ldr r1, [r4, #0x08]
-              bl print_reg
-              ldr r0, =str_osd_addr
-              ldr r1, [r4, #0x2C]
-              bl print_reg
-
-              ldr r4, =VENC_BASE
-              ldr r0, =str_venc_vmod
-              ldr r1, [r4, #0x00]
-              bl print_reg
-              ldr r0, =str_venc_dactst
-              ldr r1, [r4, #0xC4]
-              bl print_reg
-
-              ldr r4, =MDIO_BASE
-              ldr r0, =str_mdio_ctrl
-              ldr r1, [r4, #0x04]
-              bl print_reg
-              ldr r0, =str_mdio_alive
-              ldr r1, [r4, #0x08]
-              bl print_reg
-              ldr r0, =str_mdio_link
-              ldr r1, [r4, #0x0C]
-              bl print_reg
-
-              ldr r0, =str_done
+              /* VPBE OSD & VENC */
+              ldr r5, =msg_vpbe
               bl print_str
+              ldr r6, =0x01c72600
+              ldr r8, [r6, #0x00]
+              bl print_hex32
+              ldr r8, [r6, #0x04]
+              bl print_hex32
+              ldr r8, [r6, #0x08]
+              bl print_hex32
+              ldr r8, [r6, #0x2c]
+              bl print_hex32
+              ldr r6, =0x01c72400
+              ldr r8, [r6, #0x00]
+              bl print_hex32
+              ldr r8, [r6, #0xc4]
+              bl print_hex32
+
+              /* MDIO (CONTROL, ALIVE, LINK) */
+              ldr r5, =msg_mdio
+              bl print_str
+              ldr r6, =0x01c84000
+              ldr r8, [r6, #0x04]
+              bl print_hex32
+              ldr r8, [r6, #0x08]
+              bl print_hex32
+              ldr r8, [r6, #0x0c]
+              bl print_hex32
+
+              ldr r5, =msg_end
+              bl print_str
+
           halt:
               b halt
 
-          print_reg:
-              push {r4, lr}
-              mov r4, r1
-              bl print_str
-              mov r0, r4
-              bl print_hex32
-              ldr r0, =str_nl
-              bl print_str
-              pop {r4, pc}
-
-          print_str:
-              push {r4, lr}
-              mov r4, r0
-          1:  ldrb r0, [r4], #1
-              cmp r0, #0
-              beq 2f
-              bl putc
-              b 1b
-          2:  pop {r4, pc}
-
           print_hex32:
-              push {r4, r5, lr}
-              mov r4, r0
-              mov r5, #28
-          1:  mov r0, r4, lsr r5
-              and r0, r0, #0x0F
-              cmp r0, #10
-              addlt r0, r0, #'0'
-              addge r0, r0, #('A' - 10)
-              bl putc
-              subs r5, r5, #4
+              mov r9, lr
+              mov r10, #28
+          1:  lsr r1, r8, r10
+              and r1, r1, #0x0f
+              cmp r1, #9
+              addls r1, r1, #0x30
+              addhi r1, r1, #0x37
+              bl put_char
+              subs r10, r10, #4
               bge 1b
-              pop {r4, r5, pc}
+              mov r1, #0x20
+              bl put_char
+              bx r9
 
-          print_hex8:
-              push {r4, lr}
-              mov r4, r0
-              mov r0, r4, lsr #4
-              and r0, r0, #0x0F
-              cmp r0, #10
-              addlt r0, r0, #'0'
-              addge r0, r0, #('A' - 10)
-              bl putc
-              and r0, r4, #0x0F
-              cmp r0, #10
-              addlt r0, r0, #'0'
-              addge r0, r0, #('A' - 10)
-              bl putc
-              pop {r4, pc}
-
-          putc:
-              ldr r2, =UART0_BASE
-          1:  ldr r3, [r2, #0x14]
-              tst r3, #0x20
-              beq 1b
-              str r0, [r2, #0x00]
+          put_char:
+              ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq put_char
+              str r1, [r4]
               bx lr
 
-          .ltorg
+          print_str:
+              ldrb r1, [r5], #1
+              cmp r1, #0
+              bxeq lr
+          1:  ldr r2, [r4, #0x14]
+              tst r2, #0x20
+              beq 1b
+              str r1, [r4]
+              b print_str
 
-          str_banner:     .asciz "\r\n=== DM6444 DUMP ===\r\n"
-          str_pm0:        .asciz "PINMUX0      = 0x"
-          str_pm1:        .asciz "PINMUX1      = 0x"
-          str_vdd:        .asciz "VDD3P3V_PWDN = 0x"
-          str_psc:        .asciz "\r\n[PSC MDSTAT]\r\n"
-          str_g01_dir:    .asciz "GPIO01_DIR   = 0x"
-          str_g01_out:    .asciz "GPIO01_OUT   = 0x"
-          str_g01_in:     .asciz "GPIO01_IN    = 0x"
-          str_g23_dir:    .asciz "GPIO23_DIR   = 0x"
-          str_g23_out:    .asciz "GPIO23_OUT   = 0x"
-          str_g23_in:     .asciz "GPIO23_IN    = 0x"
-          str_g45_dir:    .asciz "GPIO45_DIR   = 0x"
-          str_g45_out:    .asciz "GPIO45_OUT   = 0x"
-          str_g45_in:     .asciz "GPIO45_IN    = 0x"
-          str_osd_mode:   .asciz "OSD_MODE     = 0x"
-          str_osd_vid0:   .asciz "OSD_VIDWINMD = 0x"
-          str_osd_osd0:   .asciz "OSD_OSDWIN0MD= 0x"
-          str_osd_addr:   .asciz "OSD_OSD0ADDR = 0x"
-          str_venc_vmod:  .asciz "VENC_VMOD    = 0x"
-          str_venc_dactst:.asciz "VENC_DACTST  = 0x"
-          str_mdio_ctrl:  .asciz "MDIO_CONTROL = 0x"
-          str_mdio_alive: .asciz "MDIO_ALIVE   = 0x"
-          str_mdio_link:  .asciz "MDIO_LINK    = 0x"
-          str_done:       .asciz "\r\n=== DONE ===\r\n"
-          str_nl:         .asciz "\r\n"
-          .align 4
+          .ltorg
+          msg_start: .asciz "\r\n[REG-START]\r\n"
+          msg_sys:   .asciz "SYS: "
+          msg_psc:   .asciz "\r\nPSC: "
+          msg_gpio:  .asciz "\r\nGPIO: "
+          msg_vpbe:  .asciz "\r\nVPBE: "
+          msg_mdio:  .asciz "\r\nMDIO: "
+          msg_end:   .asciz "\r\n[REG-END]\r\n"
+          .balign 4
           EOF
 
-          arm-linux-gnueabi-as -march=armv5te diag.S -o diag.o
-          arm-linux-gnueabi-ld -Ttext=0x80800000 diag.o -o diag.elf
-          arm-linux-gnueabi-objcopy -O srec diag.elf diag.srec
-          ./tools/srec2bin diag.srec out/mtd1
+          # 3. Линкваме на 0x80008000, вадим .srec и преобразуваме с srec2bin
+          arm-none-eabi-as -march=armv5te dump.S -o dump.o
+          arm-none-eabi-ld -Ttext 0x80008000 -e _start dump.o -o dump.elf
+          arm-none-eabi-objcopy -O srec dump.elf dump.srec
+          ./srec2bin dump.srec mtd1
+          ls -lh mtd1
 
       - name: Upload mtd1 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fritz8040-diag-mtd1
-          path: out/mtd1
+          name: fritz8040-reg-scanner
+          path: mtd1
