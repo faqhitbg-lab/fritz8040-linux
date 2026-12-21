@@ -88,16 +88,13 @@ jobs:
 
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
-          sed -i 's/uart0_clk,.*81000000/uart0_clk", 27000000/g' arch/arm/mach-davinci/dm644x.c
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
-          ./scripts/config --disable CONFIG_IDE
-          ./scripts/config --disable CONFIG_BLK_DEV_IDE
-          ./scripts/config --disable CONFIG_BLK_DEV_IDEDMA
-          ./scripts/config --disable CONFIG_IDE_GD
-          ./scripts/config --disable CONFIG_IDE_GD_ATA
-          ./scripts/config --disable CONFIG_BLK_DEV_PALMCHIP_BK3710
+          sed -i '/CONFIG_IDE/d' .config
+          sed -i '/CONFIG_ATA/d' .config
+          echo "# CONFIG_IDE is not set" >> .config
+          echo "# CONFIG_ATA is not set" >> .config
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
@@ -106,7 +103,7 @@ jobs:
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
 
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
@@ -126,7 +123,6 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
 
           grep -E "CONFIG_IDE|CONFIG_INITRAMFS|CONFIG_CMDLINE" .config
-          ls -lh "${ROOT_DIR}/initramfs.cpio"
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
             KCFLAGS="-std=gnu11 -Wno-error" \
