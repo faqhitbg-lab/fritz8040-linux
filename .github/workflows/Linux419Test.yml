@@ -28,7 +28,7 @@ jobs:
           git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
           gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
 
-      - name: Build musl-libc (ARMv5TE) & static BusyBox
+      - name: Build musl-libc (ARMv5TE) & minimal BusyBox
         run: |
           set -e
           ROOT_DIR=$(pwd)
@@ -54,13 +54,53 @@ jobs:
           tar -xf busybox-1.36.1.tar.bz2
           cd busybox-1.36.1
 
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
-          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          sed -i 's/CONFIG_SHA1_HWACCEL=y/# CONFIG_SHA1_HWACCEL is not set/' .config
-          sed -i 's/CONFIG_SHA256_HWACCEL=y/# CONFIG_SHA256_HWACCEL is not set/' .config
-          sed -i 's/CONFIG_NANDWRITE=y/# CONFIG_NANDWRITE is not set/' .config
-          sed -i 's/CONFIG_NANDDUMP=y/# CONFIG_NANDDUMP is not set/' .config
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
+          cat << 'EOF' >> .config
+          CONFIG_STATIC=y
+          CONFIG_SHOW_USAGE=y
+          CONFIG_FEATURE_VERBOSE_USAGE=y
+          CONFIG_ASH=y
+          CONFIG_ASH_OPTIMIZE_FOR_SIZE=y
+          CONFIG_ASH_INTERNAL_GLOB=y
+          CONFIG_ASH_BASH_COMPAT=y
+          CONFIG_ASH_JOB_CONTROL=y
+          CONFIG_ASH_ALIAS=y
+          CONFIG_ASH_BUILTIN_ECHO=y
+          CONFIG_ASH_BUILTIN_PRINTF=y
+          CONFIG_ASH_BUILTIN_TEST=y
+          CONFIG_SH_IS_ASH=y
+          CONFIG_BASH_IS_NONE=y
+          CONFIG_LS=y
+          CONFIG_CAT=y
+          CONFIG_CP=y
+          CONFIG_MV=y
+          CONFIG_RM=y
+          CONFIG_MKDIR=y
+          CONFIG_CHMOD=y
+          CONFIG_LN=y
+          CONFIG_ECHO=y
+          CONFIG_SLEEP=y
+          CONFIG_UNAME=y
+          CONFIG_MOUNT=y
+          CONFIG_UMOUNT=y
+          CONFIG_FEATURE_MOUNT_VERBOSE=y
+          CONFIG_FREE=y
+          CONFIG_PS=y
+          CONFIG_KILL=y
+          CONFIG_DMESG=y
+          CONFIG_SETSID=y
+          CONFIG_CTTYHACK=y
+          CONFIG_IFCONFIG=y
+          CONFIG_FEATURE_IFCONFIG_STATUS=y
+          CONFIG_FEATURE_IFCONFIG_HW=y
+          CONFIG_PING=y
+          CONFIG_TELNETD=y
+          CONFIG_FEATURE_TELNETD_STANDALONE=y
+          CONFIG_REBOOT=y
+          CONFIG_HALT=y
+          CONFIG_POWEROFF=y
+          EOF
+          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
 
           make ARCH=arm \
             CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
