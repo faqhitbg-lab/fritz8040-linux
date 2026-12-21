@@ -55,52 +55,50 @@ jobs:
           cd busybox-1.36.1
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
-          cat << 'EOF' >> .config
-          CONFIG_STATIC=y
-          CONFIG_LFS=y
-          CONFIG_SHOW_USAGE=y
-          CONFIG_FEATURE_VERBOSE_USAGE=y
-          CONFIG_ASH=y
-          CONFIG_ASH_OPTIMIZE_FOR_SIZE=y
-          CONFIG_ASH_INTERNAL_GLOB=y
-          CONFIG_ASH_BASH_COMPAT=y
-          CONFIG_ASH_JOB_CONTROL=y
-          CONFIG_ASH_ALIAS=y
-          CONFIG_ASH_BUILTIN_ECHO=y
-          CONFIG_ASH_BUILTIN_PRINTF=y
-          CONFIG_ASH_BUILTIN_TEST=y
-          CONFIG_SH_IS_ASH=y
-          CONFIG_BASH_IS_NONE=y
-          CONFIG_LS=y
-          CONFIG_CAT=y
-          CONFIG_CP=y
-          CONFIG_MV=y
-          CONFIG_RM=y
-          CONFIG_MKDIR=y
-          CONFIG_CHMOD=y
-          CONFIG_LN=y
-          CONFIG_ECHO=y
-          CONFIG_SLEEP=y
-          CONFIG_UNAME=y
-          CONFIG_MOUNT=y
-          CONFIG_UMOUNT=y
-          CONFIG_FEATURE_MOUNT_VERBOSE=y
-          CONFIG_FREE=y
-          CONFIG_PS=y
-          CONFIG_KILL=y
-          CONFIG_DMESG=y
-          CONFIG_SETSID=y
-          CONFIG_CTTYHACK=y
-          CONFIG_IFCONFIG=y
-          CONFIG_FEATURE_IFCONFIG_STATUS=y
-          CONFIG_FEATURE_IFCONFIG_HW=y
-          CONFIG_PING=y
-          CONFIG_TELNETD=y
-          CONFIG_FEATURE_TELNETD_STANDALONE=y
-          CONFIG_REBOOT=y
-          CONFIG_HALT=y
-          CONFIG_POWEROFF=y
-          EOF
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/# CONFIG_LFS is not set/CONFIG_LFS=y/' .config
+          sed -i 's/# CONFIG_SHOW_USAGE is not set/CONFIG_SHOW_USAGE=y/' .config
+          sed -i 's/# CONFIG_FEATURE_VERBOSE_USAGE is not set/CONFIG_FEATURE_VERBOSE_USAGE=y/' .config
+          sed -i 's/# CONFIG_ASH is not set/CONFIG_ASH=y/' .config
+          sed -i 's/# CONFIG_ASH_OPTIMIZE_FOR_SIZE is not set/CONFIG_ASH_OPTIMIZE_FOR_SIZE=y/' .config
+          sed -i 's/# CONFIG_ASH_INTERNAL_GLOB is not set/CONFIG_ASH_INTERNAL_GLOB=y/' .config
+          sed -i 's/# CONFIG_ASH_BASH_COMPAT is not set/CONFIG_ASH_BASH_COMPAT=y/' .config
+          sed -i 's/# CONFIG_ASH_JOB_CONTROL is not set/CONFIG_ASH_JOB_CONTROL=y/' .config
+          sed -i 's/# CONFIG_ASH_ALIAS is not set/CONFIG_ASH_ALIAS=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_ECHO is not set/CONFIG_ASH_BUILTIN_ECHO=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_PRINTF is not set/CONFIG_ASH_BUILTIN_PRINTF=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_TEST is not set/CONFIG_ASH_BUILTIN_TEST=y/' .config
+          sed -i 's/# CONFIG_SH_IS_ASH is not set/CONFIG_SH_IS_ASH=y/' .config
+          sed -i 's/CONFIG_SH_IS_NONE=y/# CONFIG_SH_IS_NONE is not set/' .config
+          sed -i 's/# CONFIG_LS is not set/CONFIG_LS=y/' .config
+          sed -i 's/# CONFIG_CAT is not set/CONFIG_CAT=y/' .config
+          sed -i 's/# CONFIG_CP is not set/CONFIG_CP=y/' .config
+          sed -i 's/# CONFIG_MV is not set/CONFIG_MV=y/' .config
+          sed -i 's/# CONFIG_RM is not set/CONFIG_RM=y/' .config
+          sed -i 's/# CONFIG_MKDIR is not set/CONFIG_MKDIR=y/' .config
+          sed -i 's/# CONFIG_CHMOD is not set/CONFIG_CHMOD=y/' .config
+          sed -i 's/# CONFIG_LN is not set/CONFIG_LN=y/' .config
+          sed -i 's/# CONFIG_ECHO is not set/CONFIG_ECHO=y/' .config
+          sed -i 's/# CONFIG_SLEEP is not set/CONFIG_SLEEP=y/' .config
+          sed -i 's/# CONFIG_UNAME is not set/CONFIG_UNAME=y/' .config
+          sed -i 's/# CONFIG_MOUNT is not set/CONFIG_MOUNT=y/' .config
+          sed -i 's/# CONFIG_UMOUNT is not set/CONFIG_UMOUNT=y/' .config
+          sed -i 's/# CONFIG_FEATURE_MOUNT_VERBOSE is not set/CONFIG_FEATURE_MOUNT_VERBOSE=y/' .config
+          sed -i 's/# CONFIG_FREE is not set/CONFIG_FREE=y/' .config
+          sed -i 's/# CONFIG_PS is not set/CONFIG_PS=y/' .config
+          sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
+          sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
+          sed -i 's/# CONFIG_SETSID is not set/CONFIG_SETSID=y/' .config
+          sed -i 's/# CONFIG_CTTYHACK is not set/CONFIG_CTTYHACK=y/' .config
+          sed -i 's/# CONFIG_IFCONFIG is not set/CONFIG_IFCONFIG=y/' .config
+          sed -i 's/# CONFIG_FEATURE_IFCONFIG_STATUS is not set/CONFIG_FEATURE_IFCONFIG_STATUS=y/' .config
+          sed -i 's/# CONFIG_FEATURE_IFCONFIG_HW is not set/CONFIG_FEATURE_IFCONFIG_HW=y/' .config
+          sed -i 's/# CONFIG_PING is not set/CONFIG_PING=y/' .config
+          sed -i 's/# CONFIG_TELNETD is not set/CONFIG_TELNETD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_TELNETD_STANDALONE is not set/CONFIG_FEATURE_TELNETD_STANDALONE=y/' .config
+          sed -i 's/# CONFIG_REBOOT is not set/CONFIG_REBOOT=y/' .config
+          sed -i 's/# CONFIG_HALT is not set/CONFIG_HALT=y/' .config
+          sed -i 's/# CONFIG_POWEROFF is not set/CONFIG_POWEROFF=y/' .config
           yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
 
           make ARCH=arm \
@@ -154,6 +152,8 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
+
+
 
       - name: Build Linux 4.19 LTS kernel
         run: |
