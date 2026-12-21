@@ -113,7 +113,7 @@ jobs:
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
 
-          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init clk_ignore_unused"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
@@ -125,6 +125,8 @@ jobs:
           ./scripts/config --enable CONFIG_UNIX98_PTYS
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+
+          grep -E "CONFIG_IDE|CONFIG_INITRAMFS|CONFIG_CMDLINE" .config
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
             KCFLAGS="-std=gnu11 -Wno-error" \
