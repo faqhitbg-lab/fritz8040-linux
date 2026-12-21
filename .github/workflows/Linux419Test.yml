@@ -34,7 +34,7 @@ jobs:
           mkdir -p "${ROOT_DIR}/initramfs"/{bin,sbin,proc,sys,dev,tmp,etc,mnt,root}
 
           DEB_HOST="ftp.debian.org"
-          DEB_PATH="debian/pool/main/b/busybox/busybox-static_1.35.0-4+b4_armel.deb"
+          DEB_PATH="debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_armel.deb"
           wget -q "http://${DEB_HOST}/${DEB_PATH}" -O busybox-static.deb
           ar x busybox-static.deb
           tar -xf data.tar.*
