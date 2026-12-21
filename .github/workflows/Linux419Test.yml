@@ -57,6 +57,7 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
           cat << 'EOF' >> .config
           CONFIG_STATIC=y
+          CONFIG_LFS=y
           CONFIG_SHOW_USAGE=y
           CONFIG_FEATURE_VERBOSE_USAGE=y
           CONFIG_ASH=y
@@ -153,7 +154,6 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
-
 
       - name: Build Linux 4.19 LTS kernel
         run: |
