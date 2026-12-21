@@ -101,12 +101,12 @@ jobs:
           sed -i 's/# CONFIG_POWEROFF is not set/CONFIG_POWEROFF=y/' .config
           yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
 
-          make ARCH=arm \
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
             CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
             EXTRA_CFLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -fno-pie" \
             EXTRA_LDFLAGS="-static -no-pie" \
             -j$(nproc)
-          make ARCH=arm \
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
             CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
             CONFIG_PREFIX="${ROOT_DIR}/initramfs" install
 
@@ -152,6 +152,7 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
+
 
 
 
