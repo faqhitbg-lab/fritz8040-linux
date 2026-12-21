@@ -17,7 +17,7 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
             gcc-arm-none-eabi binutils-arm-none-eabi \
-            cpio gzip wget git file binutils xz-utils dpkg-dev
+            cpio gzip wget git file binutils xz-utils dpkg-dev linux-libc-dev-armel-cross
 
       - name: Build real OpenWrt srec2bin
         run: |
@@ -43,6 +43,9 @@ jobs:
           ./configure --target=arm-linux-musleabi --prefix="${ROOT_DIR}/musl-sysroot" --disable-shared
           make -j$(nproc)
           make install
+          cp -r /usr/arm-linux-gnueabi/include/linux "${ROOT_DIR}/musl-sysroot/include/"
+          cp -r /usr/arm-linux-gnueabi/include/asm "${ROOT_DIR}/musl-sysroot/include/"
+          cp -r /usr/arm-linux-gnueabi/include/asm-generic "${ROOT_DIR}/musl-sysroot/include/"
           cd "${ROOT_DIR}"
 
           BB_HOST="busybox.net"
@@ -108,7 +111,6 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
-
 
 
       - name: Build Linux 4.19 LTS kernel
