@@ -1,0 +1,172 @@
+name: Build Linux 4.19 LTS Flash (Fritz!Media 8040)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            gcc-arm-none-eabi binutils-arm-none-eabi \
+            cpio gzip wget git
+
+      - name: Build real OpenWrt srec2bin
+        run: |
+          set -e
+          GH="github.com"
+          ORG="openwrt"
+          REPO="firmware-utils"
+          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+
+      - name: Build static ARMv5TE BusyBox & initramfs
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+          BB_HOST="busybox.net"
+          BB_PATH="downloads/busybox-1.36.1.tar.bz2"
+          wget -q "https://${BB_HOST}/${BB_PATH}"
+          tar -xf busybox-1.36.1.tar.bz2
+          cd busybox-1.36.1
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- defconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CONFIG_PREFIX="${ROOT_DIR}/initramfs" install
+
+          cd "${ROOT_DIR}/initramfs"
+          mkdir -p proc sys dev tmp etc mnt root
+          rm -f linuxrc
+
+          cat << 'EOF' > init
+          #!/bin/sh
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || true
+          mkdir -p /dev/pts
+          mount -t devpts devpts /dev/pts || true
+
+          echo "<1>INIT STARTED OK!" > /dev/kmsg || true
+
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
+          telnetd -l /bin/sh -p 23 2>/dev/null || true
+
+          echo ""
+          echo "================================================"
+          echo "  LINUX 4.19 LTS BOOTED ON FRITZ!MEDIA 8040!"
+          echo "================================================"
+          uname -a
+          free -m
+          echo ""
+
+          exec setsid cttyhack /bin/sh
+          EOF
+          chmod +x init
+          find . -print0 | cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
+          ls -lh "${ROOT_DIR}/initramfs.cpio"
+      - name: Build Linux 4.19 LTS kernel
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+          KVER="4.19.325"
+          K_HOST="cdn.kernel.org"
+          K_PATH="pub/linux/kernel/v4.x/linux-${KVER}.tar.xz"
+          wget -q "https://${K_HOST}/${K_PATH}"
+          tar -xf "linux-${KVER}.tar.xz"
+          cd "linux-${KVER}"
+
+          sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
+          sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          sed -i '/CONFIG_IDE/d' .config
+          sed -i '/CONFIG_ATA/d' .config
+          echo "# CONFIG_IDE is not set" >> .config
+          echo "# CONFIG_ATA is not set" >> .config
+
+          ./scripts/config --disable CONFIG_MMC
+          ./scripts/config --disable CONFIG_MMC_DAVINCI
+          ./scripts/config --disable CONFIG_MTD_NAND
+          ./scripts/config --disable CONFIG_MTD_NAND_DAVINCI
+          ./scripts/config --disable CONFIG_USB
+          ./scripts/config --disable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
+
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
+          ./scripts/config --disable CONFIG_INITRAMFS_COMPRESSION_GZIP
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "${ROOT_DIR}/initramfs.cpio"
+          ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
+          ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
+
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          ./scripts/config --enable CONFIG_SERIAL_8250_DAVINCI
+          ./scripts/config --enable CONFIG_SERIAL_EARLYCON
+          ./scripts/config --enable CONFIG_DEVTMPFS
+          ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
+          ./scripts/config --enable CONFIG_DEVPTS_FS
+          ./scripts/config --enable CONFIG_UNIX98_PTYS
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            zImage -j$(nproc)
+
+          cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+
+      - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
+        run: |
+          set -e
+          cat << 'EOF' > stub.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+          _start:
+              msr cpsr_c, #0xd3
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #5
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              nop
+              nop
+              mov r0, #0
+              ldr r1, =901
+              mov r2, #0
+              b kernel_start
+          .ltorg
+          .align 5
+          kernel_start:
+              .incbin "zImage-final"
+          EOF
+
+          arm-none-eabi-as -march=armv5te stub.S -o stub.o
+          arm-none-eabi-ld -Ttext 0x80800000 -e _start stub.o -o stub.elf
+          arm-none-eabi-objcopy -O srec stub.elf stub.srec
+          ./srec2bin stub.srec mtd1
+          ls -lh mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-linux419-flash
+          path: mtd1
