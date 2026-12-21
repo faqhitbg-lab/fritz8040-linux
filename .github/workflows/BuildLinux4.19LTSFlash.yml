@@ -85,6 +85,7 @@ jobs:
 
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
+          sed -i '/uart0_clk/,/};/ s/81000000/27000000/g' arch/arm/mach-davinci/dm644x.c
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
@@ -92,6 +93,8 @@ jobs:
           ./scripts/config --disable CONFIG_BLK_DEV_IDE
           ./scripts/config --disable CONFIG_BLK_DEV_IDEDMA
           ./scripts/config --disable CONFIG_IDE_GD
+          ./scripts/config --disable CONFIG_IDE_GD_ATA
+          ./scripts/config --disable CONFIG_BLK_DEV_PALMCHIP_BK3710
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
