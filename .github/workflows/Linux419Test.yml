@@ -5,7 +5,7 @@ on:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Install build dependencies
@@ -16,7 +16,7 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
             gcc-arm-none-eabi binutils-arm-none-eabi \
-            cpio gzip wget git
+            cpio gzip wget git file
 
       - name: Build real OpenWrt srec2bin
         run: |
@@ -41,8 +41,12 @@ jobs:
           sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' .config
 
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            EXTRA_CFLAGS="-march=armv5te -mtune=arm926ej-s" \
+            -j$(nproc)
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- CONFIG_PREFIX="${ROOT_DIR}/initramfs" install
+
+          file "${ROOT_DIR}/initramfs/bin/busybox"
 
           cd "${ROOT_DIR}/initramfs"
           mkdir -p proc sys dev tmp etc mnt root
@@ -55,8 +59,6 @@ jobs:
           mount -t devtmpfs none /dev || true
           mkdir -p /dev/pts
           mount -t devpts devpts /dev/pts || true
-
-          echo "<1>INIT STARTED OK!" > /dev/kmsg || true
 
           ifconfig lo 127.0.0.1 up
           ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
