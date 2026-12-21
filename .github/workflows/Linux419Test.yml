@@ -32,9 +32,11 @@ jobs:
           set -e
           ROOT_DIR=$(pwd)
 
-          GH="github.com"
-          git clone --depth 1 --branch v1.2.5 "https://${GH}/bminor/musl.git" musl-src
-          cd musl-src
+          UB_HOST="https://ubuntu.com"
+          UB_PATH="ubuntu/pool/universe/m/musl/musl_1.2.2.orig.tar.gz"
+          wget -q "http://${UB_HOST}/${UB_PATH}"
+          tar -xf musl_1.2.2.orig.tar.gz
+          cd musl-1.2.2
 
           CC="arm-linux-gnueabi-gcc" \
           CFLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -O2" \
@@ -106,6 +108,7 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
+
 
       - name: Build Linux 4.19 LTS kernel
         run: |
