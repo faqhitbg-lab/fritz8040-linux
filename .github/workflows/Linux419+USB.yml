@@ -88,6 +88,10 @@ jobs:
           sed -i 's/# CONFIG_PS is not set/CONFIG_PS=y/' .config
           sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
           sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
+          sed -i 's/# CONFIG_INSMOD is not set/CONFIG_INSMOD=y/' .config
+          sed -i 's/# CONFIG_RMMOD is not set/CONFIG_RMMOD=y/' .config
+          sed -i 's/# CONFIG_LSMOD is not set/CONFIG_LSMOD=y/' .config
+          sed -i 's/# CONFIG_WGET is not set/CONFIG_WGET=y/' .config
           sed -i 's/# CONFIG_SETSID is not set/CONFIG_SETSID=y/' .config
           sed -i 's/# CONFIG_CTTYHACK is not set/CONFIG_CTTYHACK=y/' .config
           sed -i 's/# CONFIG_IFCONFIG is not set/CONFIG_IFCONFIG=y/' .config
@@ -180,21 +184,19 @@ jobs:
           ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
           ./scripts/config --disable CONFIG_NETCONSOLE
 
-          ./scripts/config --enable CONFIG_USB_SUPPORT
-          ./scripts/config --enable CONFIG_USB
-          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_MODULE_UNLOAD
+          ./scripts/config --module CONFIG_USB
+          ./scripts/config --module CONFIG_USB_MUSB_HDRC
           ./scripts/config --enable CONFIG_USB_MUSB_HOST
-          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
-          ./scripts/config --enable CONFIG_NOP_USB_XCEIV
-          ./scripts/config --enable CONFIG_SCSI
-          ./scripts/config --enable CONFIG_BLK_DEV_SD
-          ./scripts/config --enable CONFIG_USB_STORAGE
-          ./scripts/config --enable CONFIG_VFAT_FS
-          ./scripts/config --enable CONFIG_NLS_CODEPAGE_437
-          ./scripts/config --enable CONFIG_NLS_ISO8859_1
-          ./scripts/config --enable CONFIG_HID_GENERIC
-          ./scripts/config --enable CONFIG_USB_HID
-          ./scripts/config --enable CONFIG_INPUT_EVDEV
+          ./scripts/config --module CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --module CONFIG_NOP_USB_XCEIV
+          ./scripts/config --module CONFIG_SCSI
+          ./scripts/config --module CONFIG_BLK_DEV_SD
+          ./scripts/config --module CONFIG_USB_STORAGE
+          ./scripts/config --module CONFIG_VFAT_FS
+          ./scripts/config --module CONFIG_NLS_CODEPAGE_437
+          ./scripts/config --module CONFIG_NLS_ISO8859_1
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
@@ -222,7 +224,13 @@ jobs:
 
           cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
 
-      - name: Wrap with MMU-off stub & package with srec2bin (0x81800000)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            modules -j$(nproc)
+          mkdir -p "${ROOT_DIR}/ko-modules"
+          find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
+
+      - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
         run: |
           set -e
           cat << 'EOF' > stub.S
@@ -252,7 +260,7 @@ jobs:
           EOF
 
           arm-none-eabi-as -march=armv5te stub.S -o stub.o
-          arm-none-eabi-ld -Ttext 0x81800000 -e _start stub.o -o stub.elf
+          arm-none-eabi-ld -Ttext 0x80800000 -e _start stub.o -o stub.elf
           arm-none-eabi-objcopy -O srec stub.elf stub.srec
           ./srec2bin stub.srec mtd1
           ls -lh mtd1
@@ -262,3 +270,9 @@ jobs:
         with:
           name: fritz8040-linux419-flash
           path: mtd1
+
+      - name: Upload ko modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-ko-modules
+          path: ko-modules/*.ko
