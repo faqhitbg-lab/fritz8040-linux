@@ -192,9 +192,10 @@ jobs:
           ./scripts/config --enable CONFIG_MODULE_UNLOAD
           ./scripts/config --module CONFIG_USB
           ./scripts/config --module CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_PHY
+          ./scripts/config --module CONFIG_NOP_USB_XCEIV
           ./scripts/config --enable CONFIG_USB_MUSB_HOST
           ./scripts/config --module CONFIG_USB_MUSB_DAVINCI
-          ./scripts/config --module CONFIG_NOP_USB_XCEIV
           ./scripts/config --module CONFIG_SCSI
           ./scripts/config --module CONFIG_BLK_DEV_SD
           ./scripts/config --module CONFIG_USB_STORAGE
