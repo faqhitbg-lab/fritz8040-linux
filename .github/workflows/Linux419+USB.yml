@@ -100,6 +100,9 @@ jobs:
           sed -i 's/# CONFIG_PING is not set/CONFIG_PING=y/' .config
           sed -i 's/# CONFIG_TELNETD is not set/CONFIG_TELNETD=y/' .config
           sed -i 's/# CONFIG_FEATURE_TELNETD_STANDALONE is not set/CONFIG_FEATURE_TELNETD_STANDALONE=y/' .config
+          sed -i 's/# CONFIG_FTPD is not set/CONFIG_FTPD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_FTPD_WRITE is not set/CONFIG_FEATURE_FTPD_WRITE=y/' .config
+          sed -i 's/# CONFIG_TCPSVD is not set/CONFIG_TCPSVD=y/' .config
           sed -i 's/# CONFIG_REBOOT is not set/CONFIG_REBOOT=y/' .config
           sed -i 's/# CONFIG_HALT is not set/CONFIG_HALT=y/' .config
           sed -i 's/# CONFIG_POWEROFF is not set/CONFIG_POWEROFF=y/' .config
@@ -141,6 +144,7 @@ jobs:
           ifconfig eth0 hw ether 00:1F:3F:A1:B0:48 2>/dev/null || true
           ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
           telnetd -l /bin/sh -p 23 2>/dev/null || true
+          tcpsvd -vE 0.0.0.0 21 ftpd -w /tmp >/dev/null 2>&1 &
 
           echo ""
           echo "================================================"
