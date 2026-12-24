@@ -152,10 +152,6 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
-
-
-
-
       - name: Build Linux 4.19 LTS kernel
         run: |
           set -e
@@ -181,6 +177,9 @@ jobs:
           ./scripts/config --disable CONFIG_MMC_DAVINCI
           ./scripts/config --disable CONFIG_MTD_NAND
           ./scripts/config --disable CONFIG_MTD_NAND_DAVINCI
+          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
+          ./scripts/config --disable CONFIG_NETCONSOLE
+
           ./scripts/config --enable CONFIG_USB_SUPPORT
           ./scripts/config --enable CONFIG_USB
           ./scripts/config --enable CONFIG_USB_MUSB_HDRC
@@ -196,9 +195,6 @@ jobs:
           ./scripts/config --enable CONFIG_HID_GENERIC
           ./scripts/config --enable CONFIG_USB_HID
           ./scripts/config --enable CONFIG_INPUT_EVDEV
-
-          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
-          ./scripts/config --disable CONFIG_NETCONSOLE
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
@@ -226,7 +222,7 @@ jobs:
 
           cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
 
-      - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
+      - name: Wrap with MMU-off stub & package with srec2bin (0x81800000)
         run: |
           set -e
           cat << 'EOF' > stub.S
@@ -256,7 +252,7 @@ jobs:
           EOF
 
           arm-none-eabi-as -march=armv5te stub.S -o stub.o
-          arm-none-eabi-ld -Ttext 0x80800000 -e _start stub.o -o stub.elf
+          arm-none-eabi-ld -Ttext 0x81800000 -e _start stub.o -o stub.elf
           arm-none-eabi-objcopy -O srec stub.elf stub.srec
           ./srec2bin stub.srec mtd1
           ls -lh mtd1
