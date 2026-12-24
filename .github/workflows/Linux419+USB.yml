@@ -88,8 +88,6 @@ jobs:
           sed -i 's/# CONFIG_PS is not set/CONFIG_PS=y/' .config
           sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
           sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
-          sed -i 's/# CONFIG_DEVMEM is not set/CONFIG_DEVMEM=y/' .config
-          sed -i 's/# CONFIG_GREP is not set/CONFIG_GREP=y/' .config
           sed -i 's/# CONFIG_SETSID is not set/CONFIG_SETSID=y/' .config
           sed -i 's/# CONFIG_CTTYHACK is not set/CONFIG_CTTYHACK=y/' .config
           sed -i 's/# CONFIG_IFCONFIG is not set/CONFIG_IFCONFIG=y/' .config
@@ -142,7 +140,7 @@ jobs:
 
           echo ""
           echo "================================================"
-          echo "  LINUX 4.19 LTS + USB HOST (FRITZ!MEDIA 8040)"
+          echo "  LINUX 4.19 LTS BOOTED ON FRITZ!MEDIA 8040!"
           echo "================================================"
           uname -a
           free -m
@@ -154,6 +152,10 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
+
+
+
+
       - name: Build Linux 4.19 LTS kernel
         run: |
           set -e
@@ -179,30 +181,24 @@ jobs:
           ./scripts/config --disable CONFIG_MMC_DAVINCI
           ./scripts/config --disable CONFIG_MTD_NAND
           ./scripts/config --disable CONFIG_MTD_NAND_DAVINCI
-          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
-          ./scripts/config --disable CONFIG_NETCONSOLE
-
           ./scripts/config --enable CONFIG_USB_SUPPORT
           ./scripts/config --enable CONFIG_USB
-          ./scripts/config --enable CONFIG_USB_ANNOUNCE_NEW_DEVICES
           ./scripts/config --enable CONFIG_USB_MUSB_HDRC
           ./scripts/config --enable CONFIG_USB_MUSB_HOST
           ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
-          ./scripts/config --enable CONFIG_USB_INVENTRA_DMA
           ./scripts/config --enable CONFIG_NOP_USB_XCEIV
           ./scripts/config --enable CONFIG_SCSI
           ./scripts/config --enable CONFIG_BLK_DEV_SD
           ./scripts/config --enable CONFIG_USB_STORAGE
-          ./scripts/config --enable CONFIG_FAT_FS
           ./scripts/config --enable CONFIG_VFAT_FS
           ./scripts/config --enable CONFIG_NLS_CODEPAGE_437
           ./scripts/config --enable CONFIG_NLS_ISO8859_1
-          ./scripts/config --enable CONFIG_EXT4_FS
-          ./scripts/config --enable CONFIG_INPUT
-          ./scripts/config --enable CONFIG_INPUT_EVDEV
-          ./scripts/config --enable CONFIG_HID
           ./scripts/config --enable CONFIG_HID_GENERIC
           ./scripts/config --enable CONFIG_USB_HID
+          ./scripts/config --enable CONFIG_INPUT_EVDEV
+
+          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
+          ./scripts/config --disable CONFIG_NETCONSOLE
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
