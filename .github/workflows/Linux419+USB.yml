@@ -172,7 +172,8 @@ jobs:
           cd "linux-${KVER}"
           
           sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig 
-          sed -i 's/usb_nop_xceiv_register/usb_phy_generic_register/g; s/usb_nop_xceiv_unregister/usb_phy_generic_unregister/g' drivers/usb/musb/davinci.c
+          sed -i 's/usb_nop_xceiv_register();/usb_phy_generic_register();/g' drivers/usb/musb/davinci.c
+          sed -i 's/usb_nop_xceiv_unregister();/\/\/usb_phy_generic_unregister();/g' drivers/usb/musb/davinci.c
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
 
