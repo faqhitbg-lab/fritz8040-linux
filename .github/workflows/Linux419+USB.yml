@@ -171,11 +171,13 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
           
-          sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig 
+          sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
           sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
           sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
+          sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
+          sed -i 's/musb->port_mode = pdata->mode;/musb->port_mode = MUSB_HOST;/g; s/pdata->mode = MUSB_OTG/pdata->mode = MUSB_HOST/g' drivers/usb/musb/davinci.c
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
-          sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
+          sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c 
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
