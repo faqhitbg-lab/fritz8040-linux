@@ -175,7 +175,7 @@ jobs:
           sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
           sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
           sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
-          sed -i 's/pdata = dev_get_platdata(&pdev->dev);/pdata = dev_get_platdata(\&pdev->dev); if (pdata) pdata->mode = MUSB_HOST;/g' drivers/usb/musb/davinci.c
+          sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c 
 
@@ -201,6 +201,8 @@ jobs:
           ./scripts/config --enable CONFIG_USB_PHY
           ./scripts/config --module CONFIG_NOP_USB_XCEIV
           ./scripts/config --enable CONFIG_USB_MUSB_HOST
+          ./scripts/config --disable CONFIG_USB_MUSB_DUAL_ROLE
+          ./scripts/config --disable CONFIG_USB_MUSB_GADGET
           ./scripts/config --module CONFIG_USB_MUSB_DAVINCI
           ./scripts/config --module CONFIG_SCSI
           ./scripts/config --module CONFIG_BLK_DEV_SD
