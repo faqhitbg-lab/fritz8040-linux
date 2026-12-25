@@ -171,13 +171,9 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
           
-          cd "linux-${KVER}"
-          
           echo "=== MUSB CODE ==="
           nl -ba drivers/usb/musb/musb_core.c | sed -n '1240,1450p'
           echo "=== END MUSB CODE ==="
-          
-          sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
           
           sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
           sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
