@@ -170,10 +170,8 @@ jobs:
           wget -q --tries=5 "https://${K_HOST}/${K_PATH}"
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
-          echo "=== MUSB CORE ==="
-          grep -n -C 8 "musb_init_controller" drivers/usb/musb/musb_core.c || true
-          echo "=== ARCH USB ==="
-          cat arch/arm/mach-davinci/usb.c || true
+          echo "=== MUSB CORE INIT ==="
+          nl -ba drivers/usb/musb/musb_core.c | sed -n '1450,1580p'
           echo "=== END ==="
   
           sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
