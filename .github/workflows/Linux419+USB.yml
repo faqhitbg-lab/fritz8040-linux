@@ -171,16 +171,14 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
           
-          echo "=== MUSB CODE ==="
-          nl -ba drivers/usb/musb/musb_core.c | sed -n '1240,1450p'
-          echo "=== END MUSB CODE ==="
-          
+  
           sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
           sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
           sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
           sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
           sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
           sed -i 's/musb->config->ram_bits/10/g' drivers/usb/musb/musb_core.c
+          sed -i 's/ep_config_from_hw(musb)/ep_config_from_table(musb)/g' drivers/usb/musb/musb_core.c
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
