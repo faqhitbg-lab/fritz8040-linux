@@ -176,7 +176,7 @@ jobs:
           sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
           sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
           sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
-          sed -i 's/if (cfg->mode == BUF_DOUBLE) {/if (musb->config->ram_bits < 10) musb->config->ram_bits = 10; if (cfg->mode == BUF_DOUBLE) {/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (cfg->mode == BUF_DOUBLE) {/musb->config->ram_bits = 10; if (cfg->mode == BUF_DOUBLE) {/g' drivers/usb/musb/musb_core.c
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
