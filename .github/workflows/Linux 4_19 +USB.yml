@@ -246,9 +246,6 @@ jobs:
           mkdir -p "${ROOT_DIR}/ko-modules"
           find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
 
-          for mod in usb-common.ko usbcore.ko udc-core.ko phy-generic.ko musb_hdrc.ko davinci.ko scsi_mod.ko sd_mod.ko usb-storage.ko nls_cp437.ko nls_iso8859-1.ko vfat.ko; do
-            cp "${ROOT_DIR}/ko-modules/${mod}" "${ROOT_DIR}/initramfs/lib/modules/"
-          done
 
           (cd "${ROOT_DIR}/initramfs" && find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio")
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
