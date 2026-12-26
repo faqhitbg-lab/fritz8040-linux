@@ -233,6 +233,7 @@ jobs:
           ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
           ./scripts/config --enable CONFIG_DEVPTS_FS
           ./scripts/config --enable CONFIG_UNIX98_PTYS
+          ./scripts/config --enable CONFIG_GPIO_SYSFS
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
 
