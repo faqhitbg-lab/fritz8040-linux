@@ -171,13 +171,11 @@ jobs:
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
 
-          echo "=== DAVINCI USB ==="
-          nl -ba drivers/usb/musb/davinci.c | sed -n '160,260p'
-          echo "=== END DAVINCI USB ==="
-          
           sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
           sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
           sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
+          sed -i 's/if (machine_is_davinci_evm())/if (0)/g' drivers/usb/musb/davinci.c
+          sed -i 's/return -EIO;/return 0;/g' drivers/usb/musb/davinci.c
           sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
           sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
           sed -i 's/musb->config->ram_bits/12/g' drivers/usb/musb/musb_core.c
