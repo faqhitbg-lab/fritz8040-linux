@@ -1,0 +1,323 @@
+name: Build FritzMedia 8040 Linux 4.19 LTS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libncurses-dev \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            gcc-arm-none-eabi binutils-arm-none-eabi \
+            u-boot-tools cpio xz-utils wget git python3
+
+      - name: Build musl-libc and BusyBox initramfs
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+
+          apt-get source musl
+          cd musl-*
+
+          CC="arm-linux-gnueabi-gcc" \
+          AR="arm-linux-gnueabi-ar" \
+          RANLIB="arm-linux-gnueabi-ranlib" \
+          CFLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -O2" \
+          ./configure --target=arm-linux-musleabi --prefix="${ROOT_DIR}/musl-sysroot" --disable-shared
+          make -j$(nproc)
+          make install
+          cp -r /usr/arm-linux-gnueabi/include/linux "${ROOT_DIR}/musl-sysroot/include/"
+          cp -r /usr/arm-linux-gnueabi/include/asm "${ROOT_DIR}/musl-sysroot/include/"
+          cp -r /usr/arm-linux-gnueabi/include/asm-generic "${ROOT_DIR}/musl-sysroot/include/"
+          cd "${ROOT_DIR}"
+
+          BB_HOST="busybox.net"
+          BB_PATH="downloads/busybox-1.36.1.tar.bz2"
+          wget -q --tries=5 "https://${BB_HOST}/${BB_PATH}"
+          tar -xf busybox-1.36.1.tar.bz2
+          cd busybox-1.36.1
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/# CONFIG_LFS is not set/CONFIG_LFS=y/' .config
+          sed -i 's/# CONFIG_SHOW_USAGE is not set/CONFIG_SHOW_USAGE=y/' .config
+          sed -i 's/# CONFIG_FEATURE_VERBOSE_USAGE is not set/CONFIG_FEATURE_VERBOSE_USAGE=y/' .config
+          sed -i 's/# CONFIG_ASH is not set/CONFIG_ASH=y/' .config
+          sed -i 's/# CONFIG_ASH_OPTIMIZE_FOR_SIZE is not set/CONFIG_ASH_OPTIMIZE_FOR_SIZE=y/' .config
+          sed -i 's/# CONFIG_ASH_INTERNAL_GLOB is not set/CONFIG_ASH_INTERNAL_GLOB=y/' .config
+          sed -i 's/# CONFIG_ASH_BASH_COMPAT is not set/CONFIG_ASH_BASH_COMPAT=y/' .config
+          sed -i 's/# CONFIG_ASH_JOB_CONTROL is not set/CONFIG_ASH_JOB_CONTROL=y/' .config
+          sed -i 's/# CONFIG_ASH_ALIAS is not set/CONFIG_ASH_ALIAS=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_ECHO is not set/CONFIG_ASH_BUILTIN_ECHO=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_PRINTF is not set/CONFIG_ASH_BUILTIN_PRINTF=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_TEST is not set/CONFIG_ASH_BUILTIN_TEST=y/' .config
+          sed -i 's/# CONFIG_SH_IS_ASH is not set/CONFIG_SH_IS_ASH=y/' .config
+          sed -i 's/CONFIG_SH_IS_NONE=y/# CONFIG_SH_IS_NONE is not set/' .config
+          sed -i 's/# CONFIG_LS is not set/CONFIG_LS=y/' .config
+          sed -i 's/# CONFIG_CAT is not set/CONFIG_CAT=y/' .config
+          sed -i 's/# CONFIG_CP is not set/CONFIG_CP=y/' .config
+          sed -i 's/# CONFIG_MV is not set/CONFIG_MV=y/' .config
+          sed -i 's/# CONFIG_RM is not set/CONFIG_RM=y/' .config
+          sed -i 's/# CONFIG_MKDIR is not set/CONFIG_MKDIR=y/' .config
+          sed -i 's/# CONFIG_CHMOD is not set/CONFIG_CHMOD=y/' .config
+          sed -i 's/# CONFIG_LN is not set/CONFIG_LN=y/' .config
+          sed -i 's/# CONFIG_ECHO is not set/CONFIG_ECHO=y/' .config
+          sed -i 's/# CONFIG_SLEEP is not set/CONFIG_SLEEP=y/' .config
+          sed -i 's/# CONFIG_UNAME is not set/CONFIG_UNAME=y/' .config
+          sed -i 's/# CONFIG_MOUNT is not set/CONFIG_MOUNT=y/' .config
+          sed -i 's/# CONFIG_UMOUNT is not set/CONFIG_UMOUNT=y/' .config
+          sed -i 's/# CONFIG_FEATURE_MOUNT_VERBOSE is not set/CONFIG_FEATURE_MOUNT_VERBOSE=y/' .config
+          sed -i 's/# CONFIG_FREE is not set/CONFIG_FREE=y/' .config
+          sed -i 's/# CONFIG_PS is not set/CONFIG_PS=y/' .config
+          sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
+          sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
+          sed -i 's/# CONFIG_INSMOD is not set/CONFIG_INSMOD=y/' .config
+          sed -i 's/# CONFIG_RMMOD is not set/CONFIG_RMMOD=y/' .config
+          sed -i 's/# CONFIG_LSMOD is not set/CONFIG_LSMOD=y/' .config
+          sed -i 's/# CONFIG_WGET is not set/CONFIG_WGET=y/' .config
+          sed -i 's/# CONFIG_SETSID is not set/CONFIG_SETSID=y/' .config
+          sed -i 's/# CONFIG_CTTYHACK is not set/CONFIG_CTTYHACK=y/' .config
+          sed -i 's/# CONFIG_IFCONFIG is not set/CONFIG_IFCONFIG=y/' .config
+          sed -i 's/# CONFIG_FEATURE_IFCONFIG_STATUS is not set/CONFIG_FEATURE_IFCONFIG_STATUS=y/' .config
+          sed -i 's/# CONFIG_FEATURE_IFCONFIG_HW is not set/CONFIG_FEATURE_IFCONFIG_HW=y/' .config
+          sed -i 's/# CONFIG_PING is not set/CONFIG_PING=y/' .config
+          sed -i 's/# CONFIG_TELNETD is not set/CONFIG_TELNETD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_TELNETD_STANDALONE is not set/CONFIG_FEATURE_TELNETD_STANDALONE=y/' .config
+          sed -i 's/# CONFIG_FTPD is not set/CONFIG_FTPD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_FTPD_WRITE is not set/CONFIG_FEATURE_FTPD_WRITE=y/' .config
+          sed -i 's/# CONFIG_TCPSVD is not set/CONFIG_TCPSVD=y/' .config
+          sed -i 's/# CONFIG_REBOOT is not set/CONFIG_REBOOT=y/' .config
+          sed -i 's/# CONFIG_HALT is not set/CONFIG_HALT=y/' .config
+          sed -i 's/# CONFIG_POWEROFF is not set/CONFIG_POWEROFF=y/' .config
+          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
+            EXTRA_CFLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -fno-pie" \
+            EXTRA_LDFLAGS="-static -no-pie" \
+            -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
+            CONFIG_PREFIX="${ROOT_DIR}/initramfs" install
+
+          cd "${ROOT_DIR}/initramfs"
+          mkdir -p proc sys dev tmp etc mnt root lib/modules
+          rm -f linuxrc
+
+          sudo mknod -m 600 dev/console c 5 1
+          sudo mknod -m 666 dev/null    c 1 3
+          sudo mknod -m 666 dev/zero    c 1 5
+          sudo mknod -m 666 dev/tty     c 5 0
+          sudo chown -R 0:0 dev
+
+          cat << 'EOF' > init
+          #!/bin/sh
+          exec </dev/console >/dev/console 2>&1
+
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || true
+          mkdir -p /dev/pts
+          mount -t devpts devpts /dev/pts || true
+
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 hw ether 00:1F:3F:A1:B0:48 2>/dev/null || true
+          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
+          telnetd -l /bin/sh -p 23 2>/dev/null || true
+          tcpsvd -vE 0.0.0.0 21 /bin/busybox ftpd -A -w /tmp >/dev/null 2>&1 &
+
+          for mod in usb-common.ko usbcore.ko udc-core.ko phy-generic.ko musb_hdrc.ko davinci.ko scsi_mod.ko sd_mod.ko usb-storage.ko nls_cp437.ko nls_iso8859-1.ko vfat.ko; do
+            insmod "/lib/modules/${mod}" 2>/dev/null || true
+          done
+
+          sleep 3
+          if [ -b /dev/sda1 ]; then
+            mount -t vfat /dev/sda1 /mnt 2>/dev/null && echo "USB FLASH MOUNTED AT /mnt"
+            [ -x /mnt/autorun.sh ] && /mnt/autorun.sh &
+          fi
+
+          echo ""
+          echo "================================================"
+          echo "  LINUX 4.19 LTS BOOTED ON FRITZ!MEDIA 8040!"
+          echo "================================================"
+          uname -a
+          free -m
+          echo ""
+
+          exec setsid cttyhack /bin/sh
+          EOF
+          chmod +x init
+          find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
+          sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
+      - name: Build Linux 4.19 LTS kernel and modules
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+          KVER="4.19.325"
+          K_HOST="cdn.kernel.org"
+          K_PATH="pub/linux/kernel/v4.x/linux-${KVER}.tar.xz"
+          wget -q --tries=5 "https://${K_HOST}/${K_PATH}"
+          tar -xf "linux-${KVER}.tar.xz"
+          cd "linux-${KVER}"
+
+          sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
+          sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
+          sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
+          sed -i 's/if (machine_is_davinci_evm())/if (0)/g' drivers/usb/musb/davinci.c
+          sed -i 's/return -EIO;/return 0;/g' drivers/usb/musb/davinci.c
+          sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
+          sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
+          sed -i 's/musb->config->ram_bits/12/g' drivers/usb/musb/musb_core.c
+          sed -i 's/ep_config_from_hw(musb)/ep_config_from_table(musb)/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (musb->config->fifo_cfg)/if (0 \&\& musb->config->fifo_cfg)/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (epn >= musb->config->num_eps) {/if (epn >= musb->config->num_eps) { cfg++; continue; } if (0) {/g' drivers/usb/musb/musb_core.c
+          sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
+          sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          sed -i '/CONFIG_IDE/d' .config
+          sed -i '/CONFIG_ATA/d' .config
+          echo "# CONFIG_IDE is not set" >> .config
+          echo "# CONFIG_ATA is not set" >> .config
+
+          ./scripts/config --disable CONFIG_MMC
+          ./scripts/config --disable CONFIG_MMC_DAVINCI
+          ./scripts/config --disable CONFIG_MTD_NAND
+          ./scripts/config --disable CONFIG_MTD_NAND_DAVINCI
+          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
+          ./scripts/config --disable CONFIG_NETCONSOLE
+
+          ./scripts/config --enable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_MODULE_UNLOAD
+          ./scripts/config --enable CONFIG_GPIO_SYSFS
+          ./scripts/config --module CONFIG_USB
+          ./scripts/config --enable CONFIG_MUSB_PIO_ONLY
+          ./scripts/config --module CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_MUSB_HOST
+          ./scripts/config --disable CONFIG_USB_MUSB_DUAL_ROLE
+          ./scripts/config --disable CONFIG_USB_MUSB_GADGET
+          ./scripts/config --module CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --enable CONFIG_USB_PHY
+          ./scripts/config --module CONFIG_NOP_USB_XCEIV
+          ./scripts/config --module CONFIG_SCSI
+          ./scripts/config --module CONFIG_BLK_DEV_SD
+          ./scripts/config --module CONFIG_USB_STORAGE
+          ./scripts/config --module CONFIG_VFAT_FS
+          ./scripts/config --module CONFIG_NLS_CODEPAGE_437
+          ./scripts/config --module CONFIG_NLS_ISO8859_1
+
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
+          ./scripts/config --disable CONFIG_INITRAMFS_COMPRESSION_GZIP
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "${ROOT_DIR}/initramfs.cpio"
+          ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
+          ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
+
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init clk_ignore_unused"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          ./scripts/config --enable CONFIG_SERIAL_8250_DAVINCI
+          ./scripts/config --enable CONFIG_SERIAL_EARLYCON
+          ./scripts/config --enable CONFIG_DEVTMPFS
+          ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
+          ./scripts/config --enable CONFIG_DEVPTS_FS
+          ./scripts/config --enable CONFIG_UNIX98_PTYS
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            zImage -j$(nproc)
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            modules -j$(nproc)
+
+          mkdir -p "${ROOT_DIR}/ko-modules"
+          find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
+
+          for mod in usb-common.ko usbcore.ko udc-core.ko phy-generic.ko musb_hdrc.ko davinci.ko scsi_mod.ko sd_mod.ko usb-storage.ko nls_cp437.ko nls_iso8859-1.ko vfat.ko; do
+            cp "${ROOT_DIR}/ko-modules/${mod}" "${ROOT_DIR}/initramfs/lib/modules/"
+          done
+
+          (cd "${ROOT_DIR}/initramfs" && find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio")
+          sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            zImage -j$(nproc)
+
+          cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+
+      - name: Package mtd1 image with MMU-off stub
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+          mkdir -p "${ROOT_DIR}/pkg"
+          cd "${ROOT_DIR}/pkg"
+
+          cat << 'EOF' > stub.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+          _start:
+              cpsid   if
+              mrc     p15, 0, r4, c1, c0, 0
+              bic     r4, r4, #0x0001
+              bic     r4, r4, #0x0004
+              bic     r4, r4, #0x1000
+              mcr     p15, 0, r4, c1, c0, 0
+              mov     r4, #0
+              mcr     p15, 0, r4, c7, c7, 0
+              mcr     p15, 0, r4, c8, c7, 0
+              nop
+              nop
+              nop
+              mov     r0, #0
+              ldr     r1, =901
+              mov     r2, #0
+              adr     r4, kernel_start
+              bx      r4
+          .ltorg
+          .align 4
+          kernel_start:
+          EOF
+
+          arm-none-eabi-gcc -c stub.S -o stub.o
+          arm-none-eabi-objcopy -O binary stub.o stub.bin
+          cat stub.bin "${ROOT_DIR}/zImage-final" > payload.bin
+
+          python3 -c '
+          import struct
+          data = open("payload.bin", "rb").read()
+          out = bytearray()
+          addr = 0x80800000
+          for i in range(0, len(data), 256):
+              chunk = data[i:i+256]
+              out += struct.pack("<II", len(chunk), addr) + chunk
+              addr += len(chunk)
+          out += struct.pack("<II", 0, 0x80800000)
+          open("mtd1", "wb").write(out)
+          print(f"mtd1 generated: {len(out)} bytes")
+          '
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-final-mtd1
+          path: pkg/mtd1
+
+      - name: Upload kernel modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-ko-modules
+          path: ko-modules/
