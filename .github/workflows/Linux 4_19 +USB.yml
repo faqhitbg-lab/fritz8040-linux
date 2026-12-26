@@ -259,6 +259,7 @@ jobs:
 
           cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
 
+      
       - name: Package mtd1 image with MMU-off stub
         run: |
           set -e
@@ -267,12 +268,11 @@ jobs:
           cd "${ROOT_DIR}/pkg"
 
           cat << 'EOF' > stub.S
-          .syntax unified
-          .arm
           .text
           .global _start
           _start:
-              cpsid   if
+              mov     r0, #0xd3
+              msr     cpsr_c, r0
               mrc     p15, 0, r4, c1, c0, 0
               bic     r4, r4, #0x0001
               bic     r4, r4, #0x0004
@@ -294,7 +294,7 @@ jobs:
           kernel_start:
           EOF
 
-          arm-none-eabi-gcc -c stub.S -o stub.o
+          arm-none-eabi-gcc -march=armv5te -c stub.S -o stub.o
           arm-none-eabi-objcopy -O binary stub.o stub.bin
           cat stub.bin "${ROOT_DIR}/zImage-final" > payload.bin
 
