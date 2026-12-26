@@ -88,6 +88,10 @@ jobs:
           sed -i 's/# CONFIG_PS is not set/CONFIG_PS=y/' .config
           sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
           sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
+          sed -i 's/# CONFIG_INSMOD is not set/CONFIG_INSMOD=y/' .config
+          sed -i 's/# CONFIG_RMMOD is not set/CONFIG_RMMOD=y/' .config
+          sed -i 's/# CONFIG_LSMOD is not set/CONFIG_LSMOD=y/' .config
+          sed -i 's/# CONFIG_WGET is not set/CONFIG_WGET=y/' .config
           sed -i 's/# CONFIG_SETSID is not set/CONFIG_SETSID=y/' .config
           sed -i 's/# CONFIG_CTTYHACK is not set/CONFIG_CTTYHACK=y/' .config
           sed -i 's/# CONFIG_IFCONFIG is not set/CONFIG_IFCONFIG=y/' .config
@@ -96,6 +100,9 @@ jobs:
           sed -i 's/# CONFIG_PING is not set/CONFIG_PING=y/' .config
           sed -i 's/# CONFIG_TELNETD is not set/CONFIG_TELNETD=y/' .config
           sed -i 's/# CONFIG_FEATURE_TELNETD_STANDALONE is not set/CONFIG_FEATURE_TELNETD_STANDALONE=y/' .config
+          sed -i 's/# CONFIG_FTPD is not set/CONFIG_FTPD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_FTPD_WRITE is not set/CONFIG_FEATURE_FTPD_WRITE=y/' .config
+          sed -i 's/# CONFIG_TCPSVD is not set/CONFIG_TCPSVD=y/' .config
           sed -i 's/# CONFIG_REBOOT is not set/CONFIG_REBOOT=y/' .config
           sed -i 's/# CONFIG_HALT is not set/CONFIG_HALT=y/' .config
           sed -i 's/# CONFIG_POWEROFF is not set/CONFIG_POWEROFF=y/' .config
@@ -137,6 +144,13 @@ jobs:
           ifconfig eth0 hw ether 00:1F:3F:A1:B0:48 2>/dev/null || true
           ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
           telnetd -l /bin/sh -p 23 2>/dev/null || true
+          tcpsvd -vE 0.0.0.0 21 ftpd -w /tmp >/dev/null 2>&1 &
+          or mod in usb-common.ko usbcore.ko udc-core.ko phy-generic.ko musb_hdrc.ko davinci.ko scsi_mod.ko sd_mod.ko usb-storage.ko nls_cp437.ko nls_iso8859-1.ko vfat.ko; do
+            insmod "/lib/modules/${mod}" 2>/dev/null || true
+          done
+          sleep 3
+          [ -b /dev/sda1 ] && mount -t vfat /dev/sda1 /mnt 2>/dev/null || true
+          [ -f /mnt/autorun.sh ] && sh /mnt/autorun.sh &
 
           echo ""
           echo "================================================"
@@ -152,10 +166,6 @@ jobs:
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
-
-
-
-
       - name: Build Linux 4.19 LTS kernel
         run: |
           set -e
@@ -163,13 +173,23 @@ jobs:
           KVER="4.19.325"
           K_HOST="cdn.kernel.org"
           K_PATH="pub/linux/kernel/v4.x/linux-${KVER}.tar.xz"
-          wget -q "https://${K_HOST}/${K_PATH}"
+          wget -q --tries=5 "https://${K_HOST}/${K_PATH}"
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
 
+          sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
+          sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
+          sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
+          sed -i 's/if (machine_is_davinci_evm())/if (0)/g' drivers/usb/musb/davinci.c
+          sed -i 's/return -EIO;/return 0;/g' drivers/usb/musb/davinci.c
+          sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
+          sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
+          sed -i 's/musb->config->ram_bits/12/g' drivers/usb/musb/musb_core.c
+          sed -i 's/ep_config_from_hw(musb)/ep_config_from_table(musb)/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (musb->config->fifo_cfg)/if (0 \&\& musb->config->fifo_cfg)/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (epn >= musb->config->num_eps) {/if (epn >= musb->config->num_eps) { cfg++; continue; } if (0) {/g' drivers/usb/musb/musb_core.c
           sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
-
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
 
           sed -i '/CONFIG_IDE/d' .config
@@ -181,10 +201,26 @@ jobs:
           ./scripts/config --disable CONFIG_MMC_DAVINCI
           ./scripts/config --disable CONFIG_MTD_NAND
           ./scripts/config --disable CONFIG_MTD_NAND_DAVINCI
-          ./scripts/config --disable CONFIG_USB
-          ./scripts/config --disable CONFIG_USB_MUSB_HDRC
           ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
           ./scripts/config --disable CONFIG_NETCONSOLE
+
+          ./scripts/config --enable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_MODULE_UNLOAD
+          ./scripts/config --module CONFIG_USB
+          ./scripts/config --enable CONFIG_MUSB_PIO_ONLY
+          ./scripts/config --module CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_PHY
+          ./scripts/config --module CONFIG_NOP_USB_XCEIV
+          ./scripts/config --enable CONFIG_USB_MUSB_HOST
+          ./scripts/config --disable CONFIG_USB_MUSB_DUAL_ROLE
+          ./scripts/config --disable CONFIG_USB_MUSB_GADGET
+          ./scripts/config --module CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --module CONFIG_SCSI
+          ./scripts/config --module CONFIG_BLK_DEV_SD
+          ./scripts/config --module CONFIG_USB_STORAGE
+          ./scripts/config --module CONFIG_VFAT_FS
+          ./scripts/config --module CONFIG_NLS_CODEPAGE_437
+          ./scripts/config --module CONFIG_NLS_ISO8859_1
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_NONE
@@ -203,6 +239,7 @@ jobs:
           ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
           ./scripts/config --enable CONFIG_DEVPTS_FS
           ./scripts/config --enable CONFIG_UNIX98_PTYS
+          ./scripts/config --enable CONFIG_GPIO_SYSFS
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
 
@@ -211,6 +248,21 @@ jobs:
             zImage -j$(nproc)
 
           cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            modules -j$(nproc)
+          mkdir -p "${ROOT_DIR}/ko-modules"
+          find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
+          mkdir -p "${ROOT_DIR}/initramfs/lib/modules"
+          for mod in usb-common.ko usbcore.ko udc-core.ko phy-generic.ko musb_hdrc.ko davinci.ko scsi_mod.ko sd_mod.ko usb-storage.ko nls_cp437.ko nls_iso8859-1.ko vfat.ko; do
+            cp "${ROOT_DIR}/ko-modules/${mod}" "${ROOT_DIR}/initramfs/lib/modules/"
+          done
+          (cd "${ROOT_DIR}/initramfs" && find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio")
+          sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- KCFLAGS="-std=gnu11 -Wno-error" zImage -j$(nproc)
+          cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+
 
       - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
         run: |
@@ -252,3 +304,10 @@ jobs:
         with:
           name: fritz8040-linux419-flash
           path: mtd1
+
+      - name: Upload ko modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-ko-modules
+          path: ko-modules/*.ko 
+          
