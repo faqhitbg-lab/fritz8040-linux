@@ -170,7 +170,11 @@ jobs:
           wget -q --tries=5 "https://${K_HOST}/${K_PATH}"
           tar -xf "linux-${KVER}.tar.xz"
           cd "linux-${KVER}"
-  
+
+          echo "=== DAVINCI USB ==="
+          nl -ba drivers/usb/musb/davinci.c | sed -n '160,260p'
+          echo "=== END DAVINCI USB ==="
+          
           sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
           sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
           sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
