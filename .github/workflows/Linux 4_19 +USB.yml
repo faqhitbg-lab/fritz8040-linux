@@ -22,6 +22,8 @@ jobs:
           set -e
           ROOT_DIR=$(pwd)
 
+          sudo sed -i 's/^# deb-src/deb-src/' /etc/apt/sources.list
+          sudo apt-get update
           apt-get source musl
           cd musl-*
 
