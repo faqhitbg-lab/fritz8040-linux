@@ -1,0 +1,72 @@
+name: Build dump_eva (ARMv5TE Static)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compile dump_eva
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi
+
+          cat << 'EOF' > dump_eva.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+
+          #define EVA_PHYS_ADDR 0x02000000
+          #define EVA_SIZE      0x00020000 /* 128 KB */
+
+          int main(void) {
+              int fd = open("/dev/mem", O_RDONLY | O_SYNC);
+              if (fd < 0) {
+                  perror("open /dev/mem");
+                  return 1;
+              }
+
+              void *map = mmap(NULL, EVA_SIZE, PROT_READ, MAP_SHARED, fd, EVA_PHYS_ADDR);
+              if (map == MAP_FAILED) {
+                  perror("mmap");
+                  close(fd);
+                  return 1;
+              }
+
+              FILE *out = fopen("/tmp/eva.bin", "wb");
+              if (!out) {
+                  perror("fopen /tmp/eva.bin");
+                  munmap(map, EVA_SIZE);
+                  close(fd);
+                  return 1;
+              }
+
+              size_t written = fwrite(map, 1, EVA_SIZE, out);
+              fclose(out);
+              munmap(map, EVA_SIZE);
+              close(fd);
+
+              if (written != EVA_SIZE) {
+                  fprintf(stderr, "Write error: %zu / %d\n", written, EVA_SIZE);
+                  return 1;
+              }
+
+              printf("OK: Saved 128 KB (0x02000000-0x02020000) to /tmp/eva.bin\n");
+              return 0;
+          }
+          EOF
+
+          arm-linux-gnueabi-gcc -march=armv5te -static -Os -s dump_eva.c -o dump_eva
+          ls -lh dump_eva
+
+      - name: Upload dump_eva artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-dump-eva
+          path: dump_eva
