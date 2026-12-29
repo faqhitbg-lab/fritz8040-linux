@@ -1,0 +1,100 @@
+name: Build dump_eva Analyzer (ARMv5TE Static)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compile dump_eva analyzer
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi
+
+          cat << 'EOF' > dump_eva.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+
+          #define EVA_PHYS_ADDR 0x02000000
+          #define EVA_SIZE      0x00020000
+
+          int main(void) {
+              int fd = open("/dev/mem", O_RDONLY | O_SYNC);
+              if (fd < 0) {
+                  perror("open /dev/mem");
+                  return 1;
+              }
+
+              uint32_t *map = mmap(NULL, EVA_SIZE, PROT_READ, MAP_SHARED, fd, EVA_PHYS_ADDR);
+              if (map == MAP_FAILED) {
+                  perror("mmap");
+                  close(fd);
+                  return 1;
+              }
+
+              size_t words = EVA_SIZE / 4;
+              uint32_t *uniq = calloc(words, sizeof(uint32_t));
+              uint32_t *cnt  = calloc(words, sizeof(uint32_t));
+              size_t ucount = 0;
+
+              printf("=== PERIPHERAL ADDRESSES IN EVA (0x01C00000 - 0x01FFFFFF) ===\n");
+              for (size_t i = 0; i < words; i++) {
+                  uint32_t v = map[i];
+                  if ((v & 0xFFC00000) == 0x01C00000) {
+                      size_t found = ucount;
+                      for (size_t j = 0; j < ucount; j++) {
+                          if (uniq[j] == v) { found = j; break; }
+                      }
+                      if (found == ucount) {
+                          uniq[ucount] = v;
+                          cnt[ucount] = 1;
+                          ucount++;
+                      } else {
+                          cnt[found]++;
+                      }
+                  }
+              }
+
+              for (size_t j = 0; j < ucount; j++) {
+                  printf("ADDR: 0x%08X  (count: %u)\n", uniq[j], cnt[j]);
+              }
+
+              printf("\n=== GPIO / PINMUX / SPI / PWM CONTEXT IN EVA ===\n");
+              for (size_t i = 0; i < words; i++) {
+                  uint32_t v = map[i];
+                  if ((v >= 0x01C67000 && v <= 0x01C67090) ||
+                      (v >= 0x01C40000 && v <= 0x01C40050) ||
+                      (v >= 0x01C66800 && v <= 0x01C66880) ||
+                      (v >= 0x01C22000 && v <= 0x01C22C00)) {
+                      printf("OFF 0x%05zX: VAL=0x%08X | prev=[%08X %08X %08X %08X]\n",
+                             i * 4, v,
+                             i >= 4 ? map[i-4] : 0,
+                             i >= 3 ? map[i-3] : 0,
+                             i >= 2 ? map[i-2] : 0,
+                             i >= 1 ? map[i-1] : 0);
+                  }
+              }
+
+              free(uniq);
+              free(cnt);
+              munmap(map, EVA_SIZE);
+              close(fd);
+              return 0;
+          }
+          EOF
+
+          arm-linux-gnueabi-gcc -march=armv5te -static -Os -s dump_eva.c -o dump_eva
+          ls -lh dump_eva
+
+      - name: Upload dump_eva artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-dump-eva-analyzer
+          path: dump_eva
