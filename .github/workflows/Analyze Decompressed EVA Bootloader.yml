@@ -18,9 +18,9 @@ jobs:
           sudo apt-get install -y binutils-arm-linux-gnueabi python3
 
           cat << 'EOF' > analyze.py
-          import zlib, struct, subprocess, re
+          import zlib, subprocess, re
 
-          with open("eva.bin", "rb") as f:
+          with open(".github/workflows/eva.bin", "rb") as f:
               data = f.read()
 
           print(f"Loaded eva.bin: {len(data)} bytes")
@@ -38,13 +38,11 @@ jobs:
                   except Exception:
                       pass
 
-          # Combine raw header + largest decompressed payload
           streams.sort(key=lambda x: len(x[1]), reverse=True)
           main_bin = streams[0][1] if streams else data
           with open("eva_decompressed.bin", "wb") as f:
               f.write(main_bin)
 
-          # Disassemble with ARM objdump (base address 0x80600700)
           cmd = [
               "arm-linux-gnueabi-objdump", "-D",
               "-b", "binary", "-m", "arm",
@@ -58,14 +56,12 @@ jobs:
           lines = disasm.splitlines()
           print(f"Disassembled {len(lines)} instructions.")
 
-          # Scan for peripheral base addresses in literal pools / instructions
           periph_re = re.compile(r"\b01[cdefCDEF][0-9a-fA-F]{5}\b")
           hits = []
           for idx, line in enumerate(lines):
               m = periph_re.search(line)
               if m:
                   val = m.group(0).upper()
-                  # Filter specifically for GPIO (01C67), PINMUX (01C40), SPI (01C66), PWM (01C22), UART (01C20), VPBE (01C72)
                   if val.startswith(("01C67", "01C40", "01C66", "01C22", "01C20", "01C72")):
                       hits.append((idx, val, line))
 
