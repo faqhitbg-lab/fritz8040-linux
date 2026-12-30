@@ -1,0 +1,138 @@
+name: Build usb5v_test (ARMv5TE Static)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compile usb5v_test
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi
+
+          cat << 'EOF' > usb5v_test.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+
+          /* DM644x System & PSC registers */
+          #define SYS_BASE        0x01C40000
+          #define PINMUX1_OFF     0x0004
+          #define USB_PHY_OFF     0x0034
+
+          #define PSC_BASE        0x01C41000
+          #define PTCMD_OFF       0x0120
+          #define PTSTAT_OFF      0x0128
+          #define MDSTAT9_OFF     0x0824
+          #define MDCTL9_OFF      0x0A24
+
+          /* DM644x Mentor MUSB HDRC registers */
+          #define USB_BASE        0x01C64000
+          #define USB_CTRLR_OFF   0x0004
+          #define USB_STATR_OFF   0x0008
+          #define MUSB_DEVCTL_OFF 0x0460
+
+          static inline uint32_t rd32(volatile uint8_t *base, uint32_t off) {
+              return *(volatile uint32_t *)(base + off);
+          }
+
+          static inline void wr32(volatile uint8_t *base, uint32_t off, uint32_t val) {
+              *(volatile uint32_t *)(base + off) = val;
+          }
+
+          static inline uint8_t rd8(volatile uint8_t *base, uint32_t off) {
+              return *(volatile uint8_t *)(base + off);
+          }
+
+          static inline void wr8(volatile uint8_t *base, uint32_t off, uint8_t val) {
+              *(volatile uint8_t *)(base + off) = val;
+          }
+
+          int main(void) {
+              int fd = open("/dev/mem", O_RDWR | O_SYNC);
+              if (fd < 0) {
+                  perror("open /dev/mem");
+                  return 1;
+              }
+
+              volatile uint8_t *sys = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, SYS_BASE);
+              volatile uint8_t *psc = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, PSC_BASE);
+              volatile uint8_t *usb = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, USB_BASE);
+
+              if (sys == MAP_FAILED || psc == MAP_FAILED || usb == MAP_FAILED) {
+                  perror("mmap");
+                  close(fd);
+                  return 1;
+              }
+
+              printf("=== BEFORE ===\n");
+              printf("PINMUX1      (0x01C40004) = 0x%08X\n", rd32(sys, PINMUX1_OFF));
+              printf("USB_PHY_CTRL (0x01C40034) = 0x%08X\n", rd32(sys, USB_PHY_OFF));
+              printf("PSC MDSTAT9  (0x01C41824) = 0x%08X\n", rd32(psc, MDSTAT9_OFF));
+
+              /* 1. Enable PSC Module 9 (USB2.0) */
+              uint32_t mdctl = rd32(psc, MDCTL9_OFF);
+              wr32(psc, MDCTL9_OFF, (mdctl & ~0x1F) | 0x03);
+              wr32(psc, PTCMD_OFF, 0x01);
+              for (int i = 0; i < 1000; i++) {
+                  if ((rd32(psc, PTSTAT_OFF) & 0x01) == 0) break;
+                  usleep(100);
+              }
+              printf("PSC MDSTAT9 after enable  = 0x%08X\n", rd32(psc, MDSTAT9_OFF));
+
+              /* 2. Switch PINMUX1 bit 5 to USB_DRVVBUS */
+              uint32_t pmux1 = rd32(sys, PINMUX1_OFF);
+              wr32(sys, PINMUX1_OFF, pmux1 | (1U << 5));
+              printf("PINMUX1 after USB_DRVVBUS = 0x%08X\n", rd32(sys, PINMUX1_OFF));
+
+              /* 3. Take USB PHY out of reset */
+              uint32_t phy = rd32(sys, USB_PHY_OFF);
+              wr32(sys, USB_PHY_OFF, (phy & ~0x03) | 0x01);
+              usleep(10000);
+              printf("USB_PHY_CTRL after init   = 0x%08X\n", rd32(sys, USB_PHY_OFF));
+
+              /* 4. Reset TI USB wrapper & start MUSB Host Session (asserts USB_DRVVBUS) */
+              wr32(usb, USB_CTRLR_OFF, 0x01);
+              usleep(5000);
+              wr32(usb, USB_CTRLR_OFF, 0x00);
+              usleep(5000);
+
+              printf("MUSB DEVCTL before        = 0x%02X\n", rd8(usb, MUSB_DEVCTL_OFF));
+              wr8(usb, MUSB_DEVCTL_OFF, 0x01); /* MUSB_DEVCTL_SESSION */
+              usleep(50000);
+              printf("MUSB DEVCTL after SESSION = 0x%02X (USB_STATR=0x%08X)\n",
+                     rd8(usb, MUSB_DEVCTL_OFF), rd32(usb, USB_STATR_OFF));
+
+              printf("\n>>> Measure USB +5V (and Pin 1 ENA of MP2364DF) NOW! Keeping active for 15s...\n");
+              for (int s = 15; s > 0; s--) {
+                  wr8(usb, MUSB_DEVCTL_OFF, 0x01);
+                  printf("\r[%2ds] DEVCTL=0x%02X  USB_STATR=0x%08X  ",
+                         s, rd8(usb, MUSB_DEVCTL_OFF), rd32(usb, USB_STATR_OFF));
+                  fflush(stdout);
+                  sleep(1);
+              }
+              printf("\nDone.\n");
+
+              munmap((void *)usb, 0x1000);
+              munmap((void *)psc, 0x1000);
+              munmap((void *)sys, 0x1000);
+              close(fd);
+              return 0;
+          }
+          EOF
+
+          arm-linux-gnueabi-gcc -march=armv5te -static -Os -s usb5v_test.c -o usb5v_test
+          ls -lh usb5v_test
+
+      - name: Upload usb5v_test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-usb5v-test
+          path: usb5v_test
