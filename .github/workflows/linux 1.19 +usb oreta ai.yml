@@ -1,0 +1,636 @@
+name: Build Linux 4.19 LTS Flash (Fritz!Media 8040)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -e
+          sudo sed -i 's/^# deb-src /deb-src /g' /etc/apt/sources.list
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            gcc-arm-none-eabi binutils-arm-none-eabi \
+            cpio gzip wget git file binutils xz-utils dpkg-dev linux-libc-dev-armel-cross
+
+      - name: Build real OpenWrt srec2bin
+        run: |
+          set -e
+          GH="github.com"
+          ORG="openwrt"
+          REPO="firmware-utils"
+          git clone --depth 1 "https://${GH}/${ORG}/${REPO}.git" firmware-utils
+          gcc -O2 firmware-utils/src/srec2bin.c -o srec2bin
+
+      - name: Build usb595 (SN74LV595A bit-bang helper)
+        run: |
+          set -e
+          cat > usb595.c <<'EOF_C'
+          /* usb595.c - helper for the two SN74LV595A shift registers on
+           * AVM FRITZ!Media 8040 (TI DM6446 / ARM926EJ-S).
+           *
+           * Plain C, no libc: the syscall stubs live in start.S.
+           *
+           * Build:
+           *   arm-linux-gnueabi-gcc -marm -march=armv5te -mfloat-abi=soft \
+           *        -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+           *        -nostdlib -static -o usb595 usb595.c start.S
+           *
+           * Needs /dev/mem in the initramfs:   mknod /dev/mem c 1 1
+           *
+           * Pin mapping (as used by EVA):
+           *   GPIO37 (0x20  in bank 23) = SRCLK of 595 #0 (pin 11)
+           *   GPIO38 (0x40  in bank 23) = SRCLK of 595 #1 (pin 11)
+           *   GPIO39 (0x80  in bank 23) = RCLK  of both  (pin 12)
+           *   GPIO40 (0x100 in bank 23) = SER   data    (pin 14)
+           *   byte bit0 = QA (pin 15), bit1 = QB (pin 1), ... bit7 = QH (pin 7)
+           *
+           * Commands:
+           *   info             print PINMUX0/1, DIR23, OUT23, IN23
+           *   pinmux           clear PINMUX1.SPI (keeps UART0), print before/after
+           *   dir              make GPIO37..40 outputs (DIR23 |= 0x1E0)
+           *   s <0|1> <hex>    shift one byte into chip 0/1 (no latch)
+           *   l                pulse RCLK (latch both chips)
+           *   w <0|1> <hex>    shift + latch
+           *   both <hex>       shift same byte into both chips + latch
+           *   sweep [ms]       walking-1 through both chips, default 1000 ms step
+           */
+
+          typedef unsigned int u32;
+
+          #define GPIO_PA  0x01C67000u
+          #define CTRL_PA  0x01C40000u
+
+          #define O_RDWR   2
+          #define O_SYNC   04010000
+
+          /* implemented in start.S */
+          extern int  x_open(const char *p, int fl);
+          extern long x_write(int fd, const void *b, long n);
+          extern long x_mmap2(void *addr, long len, long prot, long flags, long fd, long pgoff);
+          extern void x_sleep(const void *ts);
+
+          /* ---- tiny output helpers ---------------------------------------------- */
+
+          static void putstr(const char *s)
+          {
+          	long n = 0;
+          	while (s[n])
+          		n++;
+          	x_write(1, s, n);
+          }
+
+          static void puthex(u32 v)
+          {
+          	char b[11];
+          	int i;
+
+          	b[0] = '0';
+          	b[1] = 'x';
+          	for (i = 0; i < 8; i++) {
+          		u32 d = (v >> (28 - 4 * i)) & 0xf;
+          		b[2 + i] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+          	}
+          	b[10] = '\n';
+          	x_write(1, b, 11);
+          }
+
+          static u32 parsenum(const char *s)
+          {
+          	u32 v = 0;
+
+          	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+          		s += 2;
+          	for (; *s; s++) {
+          		char c = *s;
+          		v <<= 4;
+          		if (c >= '0' && c <= '9')
+          			v |= (u32)(c - '0');
+          		else if (c >= 'a' && c <= 'f')
+          			v |= (u32)(c - 'a' + 10);
+          		else if (c >= 'A' && c <= 'F')
+          			v |= (u32)(c - 'A' + 10);
+          		else
+          			break;
+          	}
+          	return v;
+          }
+
+          static int my_strcmp(const char *a, const char *b)
+          {
+          	while (*a && *a == *b) {
+          		a++;
+          		b++;
+          	}
+          	return (unsigned char)*a - (unsigned char)*b;
+          }
+
+          /* ---- registers --------------------------------------------------------- */
+
+          static volatile u32 *g;   /* 0x01C67000 GPIO */
+          static volatile u32 *cm;  /* 0x01C40000 control module */
+
+          #define DIR23    g[0x38 / 4]
+          #define OUT23    g[0x3C / 4]
+          #define SET23    g[0x40 / 4]
+          #define CLR23    g[0x44 / 4]
+          #define IN23     g[0x48 / 4]
+          #define PINMUX0  cm[0x00 / 4]
+          #define PINMUX1  cm[0x04 / 4]
+
+          #define M_CLK0   0x20u   /* GPIO37 SRCLK #0 */
+          #define M_CLK1   0x40u   /* GPIO38 SRCLK #1 */
+          #define M_LATCH  0x80u   /* GPIO39 RCLK      */
+          #define M_DATA   0x100u  /* GPIO40 SER       */
+          #define M_ALL    (M_CLK0 | M_CLK1 | M_LATCH | M_DATA)
+
+          static void shift(int chip, u32 v)
+          {
+          	u32 clk = chip ? M_CLK1 : M_CLK0;
+          	int i;
+
+          	for (i = 7; i >= 0; i--) {          /* MSB first */
+          		CLR23 = clk;                 /* SRCLK low  */
+          		if ((v >> i) & 1u)
+          			SET23 = M_DATA;
+          		else
+          			CLR23 = M_DATA;
+          		SET23 = clk;                 /* SRCLK high */
+          	}
+          	CLR23 = clk;
+          }
+
+          static void latch(void)
+          {
+          	SET23 = M_LATCH;
+          	CLR23 = M_LATCH;
+          }
+
+          /* ---- commands ---------------------------------------------------------- */
+
+          static void cmd_info(void)
+          {
+          	putstr("PINMUX0 "); puthex(PINMUX0);
+          	putstr("PINMUX1 "); puthex(PINMUX1);
+          	putstr("DIR23   "); puthex(DIR23);
+          	putstr("OUT23   "); puthex(OUT23);
+          	putstr("IN23    "); puthex(IN23);
+          }
+
+          static void cmd_pinmux(void)
+          {
+          	u32 v = PINMUX1;
+
+          	putstr("before  "); puthex(v);
+          	if (v & 0x100u) {
+          		PINMUX1 = (v & ~0x100u) | 1u;   /* drop SPI, keep UART0 */
+          		putstr("after   "); puthex(PINMUX1);
+          	} else {
+          		putstr("SPI bit already 0, nothing to do\n");
+          	}
+          }
+
+          static void cmd_dir(void)
+          {
+          	DIR23 |= M_ALL;
+          	putstr("DIR23   "); puthex(DIR23);
+          }
+
+          struct ts { int s; int ns; };
+
+          static void sleep_ms(int ms)
+          {
+          	struct ts t;
+
+          	t.s  = ms / 1000;
+          	t.ns = (ms % 1000) * 1000000;
+          	x_sleep(&t);
+          }
+
+          static void cmd_sweep(int ms)
+          {
+          	int chip, bit;
+
+          	for (chip = 0; chip < 2; chip++) {
+          		for (bit = 0; bit < 8; bit++) {
+          			putstr(chip ? "chip1 bit " : "chip0 bit ");
+          			puthex(1u << bit);
+          			/* both chips written so latch is deterministic */
+          			shift(0, chip == 0 ? (1u << bit) : 0u);
+          			shift(1, chip == 1 ? (1u << bit) : 0u);
+          			latch();
+          			sleep_ms(ms);
+          		}
+          	}
+          	putstr("sweep done, all zeros\n");
+          	shift(0, 0);
+          	shift(1, 0);
+          	latch();
+          }
+
+          int main(int argc, char **argv)
+          {
+          	int fd;
+          	long r;
+
+          	if (argc < 2) {
+          		putstr("usage: usb595 info|pinmux|dir|s <0|1> <hex>|l|w <0|1> <hex>|both <hex>|sweep [ms]\n");
+          		return 1;
+          	}
+
+          	fd = x_open("/dev/mem", O_RDWR | O_SYNC);
+          	if (fd < 0) {
+          		putstr("open /dev/mem failed: mknod /dev/mem c 1 1\n");
+          		return 1;
+          	}
+
+          	r = x_mmap2(0, 0x1000, 3 /*RW*/, 1 /*MAP_SHARED*/, fd, (long)(GPIO_PA >> 12));
+          	if (r < 0) {
+          		putstr("mmap GPIO failed\n");
+          		return 1;
+          	}
+          	g = (volatile u32 *)r;
+
+          	r = x_mmap2(0, 0x1000, 3, 1, fd, (long)(CTRL_PA >> 12));
+          	if (r < 0) {
+          		putstr("mmap CTRL failed\n");
+          		return 1;
+          	}
+          	cm = (volatile u32 *)r;
+
+          	if (!my_strcmp(argv[1], "info")) {
+          		cmd_info();
+          	} else if (!my_strcmp(argv[1], "pinmux")) {
+          		cmd_pinmux();
+          	} else if (!my_strcmp(argv[1], "dir")) {
+          		cmd_dir();
+          	} else if (!my_strcmp(argv[1], "s") && argc >= 4) {
+          		shift(parsenum(argv[2]) ? 1 : 0, parsenum(argv[3]));
+          	} else if (!my_strcmp(argv[1], "l")) {
+          		latch();
+          	} else if (!my_strcmp(argv[1], "w") && argc >= 4) {
+          		shift(parsenum(argv[2]) ? 1 : 0, parsenum(argv[3]));
+          		latch();
+          	} else if (!my_strcmp(argv[1], "both") && argc >= 3) {
+          		u32 v = parsenum(argv[2]);
+          		shift(0, v);
+          		shift(1, v);
+          		latch();
+          	} else if (!my_strcmp(argv[1], "sweep")) {
+          		int ms = argc >= 3 ? (int)parsenum(argv[2]) : 1000;
+          		cmd_sweep(ms);
+          	} else {
+          		putstr("bad arguments\n");
+          		return 1;
+          	}
+
+          	return 0;
+          }
+          EOF_C
+          cat > start.S <<'EOF_S'
+          @ start.S - entry point and raw syscall stubs for usb595
+          @ (ARMv5TE / EABI, TI DM6446).
+          @
+          @ Build together with usb595.c, see the workflow file usb595.yml.
+
+          	.text
+          	.arm
+
+          	.global _start
+          _start:
+          	ldr	r0, [sp]		@ argc
+          	add	r1, sp, #4		@ argv
+          	bl	main
+          	mov	r0, #0
+          	mov	r7, #1			@ __NR_exit
+          	svc	#0
+
+          	.global x_open
+          x_open:					@ (const char *path, int flags)
+          	mov	r2, #0			@ mode
+          	mov	r7, #5			@ __NR_open
+          	svc	#0
+          	bx	lr
+
+          	.global x_write
+          x_write:				@ (int fd, const void *buf, long len)
+          	mov	r7, #4			@ __NR_write
+          	svc	#0
+          	bx	lr
+
+          	.global x_mmap2
+          x_mmap2:				@ (addr, len, prot, flags, fd, pgoff)
+          	push	{r4, r5, lr}
+          	ldr	r4, [sp, #12]		@ 5th arg: fd
+          	ldr	r5, [sp, #16]		@ 6th arg: pgoff
+          	mov	r7, #192		@ __NR_mmap2
+          	svc	#0
+          	pop	{r4, r5, lr}
+          	bx	lr
+
+          	.global x_sleep
+          x_sleep:				@ (const struct timespec *ts)
+          	mov	r1, #0			@ rem = NULL
+          	mov	r7, #162		@ __NR_nanosleep
+          	svc	#0
+          	bx	lr
+          EOF_S
+          arm-linux-gnueabi-gcc -marm -march=armv5te -mfloat-abi=soft \
+            -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+            -nostdlib -static -o usb595 usb595.c start.S
+          ls -l usb595
+          file usb595
+
+      - name: Upload usb595
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-usb595
+          path: usb595
+
+      - name: Build musl-libc (ARMv5TE) & minimal BusyBox
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+
+          apt-get source musl
+          cd musl-*
+
+          CC="arm-linux-gnueabi-gcc" \
+          AR="arm-linux-gnueabi-ar" \
+          RANLIB="arm-linux-gnueabi-ranlib" \
+          CFLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -O2" \
+          ./configure --target=arm-linux-musleabi --prefix="${ROOT_DIR}/musl-sysroot" --disable-shared
+          make -j$(nproc)
+          make install
+          cp -r /usr/arm-linux-gnueabi/include/linux "${ROOT_DIR}/musl-sysroot/include/"
+          cp -r /usr/arm-linux-gnueabi/include/asm "${ROOT_DIR}/musl-sysroot/include/"
+          cp -r /usr/arm-linux-gnueabi/include/asm-generic "${ROOT_DIR}/musl-sysroot/include/"
+          cd "${ROOT_DIR}"
+
+          BB_HOST="busybox.net"
+          BB_PATH="downloads/busybox-1.36.1.tar.bz2"
+          wget -q "https://${BB_HOST}/${BB_PATH}"
+          tar -xf busybox-1.36.1.tar.bz2
+          cd busybox-1.36.1
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- allnoconfig
+          sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+          sed -i 's/# CONFIG_LFS is not set/CONFIG_LFS=y/' .config
+          sed -i 's/# CONFIG_SHOW_USAGE is not set/CONFIG_SHOW_USAGE=y/' .config
+          sed -i 's/# CONFIG_FEATURE_VERBOSE_USAGE is not set/CONFIG_FEATURE_VERBOSE_USAGE=y/' .config
+          sed -i 's/# CONFIG_ASH is not set/CONFIG_ASH=y/' .config
+          sed -i 's/# CONFIG_ASH_OPTIMIZE_FOR_SIZE is not set/CONFIG_ASH_OPTIMIZE_FOR_SIZE=y/' .config
+          sed -i 's/# CONFIG_ASH_INTERNAL_GLOB is not set/CONFIG_ASH_INTERNAL_GLOB=y/' .config
+          sed -i 's/# CONFIG_ASH_BASH_COMPAT is not set/CONFIG_ASH_BASH_COMPAT=y/' .config
+          sed -i 's/# CONFIG_ASH_JOB_CONTROL is not set/CONFIG_ASH_JOB_CONTROL=y/' .config
+          sed -i 's/# CONFIG_ASH_ALIAS is not set/CONFIG_ASH_ALIAS=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_ECHO is not set/CONFIG_ASH_BUILTIN_ECHO=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_PRINTF is not set/CONFIG_ASH_BUILTIN_PRINTF=y/' .config
+          sed -i 's/# CONFIG_ASH_BUILTIN_TEST is not set/CONFIG_ASH_BUILTIN_TEST=y/' .config
+          sed -i 's/# CONFIG_SH_IS_ASH is not set/CONFIG_SH_IS_ASH=y/' .config
+          sed -i 's/CONFIG_SH_IS_NONE=y/# CONFIG_SH_IS_NONE is not set/' .config
+          sed -i 's/# CONFIG_LS is not set/CONFIG_LS=y/' .config
+          sed -i 's/# CONFIG_CAT is not set/CONFIG_CAT=y/' .config
+          sed -i 's/# CONFIG_CP is not set/CONFIG_CP=y/' .config
+          sed -i 's/# CONFIG_MV is not set/CONFIG_MV=y/' .config
+          sed -i 's/# CONFIG_RM is not set/CONFIG_RM=y/' .config
+          sed -i 's/# CONFIG_MKDIR is not set/CONFIG_MKDIR=y/' .config
+          sed -i 's/# CONFIG_CHMOD is not set/CONFIG_CHMOD=y/' .config
+          sed -i 's/# CONFIG_LN is not set/CONFIG_LN=y/' .config
+          sed -i 's/# CONFIG_ECHO is not set/CONFIG_ECHO=y/' .config
+          sed -i 's/# CONFIG_SLEEP is not set/CONFIG_SLEEP=y/' .config
+          sed -i 's/# CONFIG_UNAME is not set/CONFIG_UNAME=y/' .config
+          sed -i 's/# CONFIG_MOUNT is not set/CONFIG_MOUNT=y/' .config
+          sed -i 's/# CONFIG_UMOUNT is not set/CONFIG_UMOUNT=y/' .config
+          sed -i 's/# CONFIG_FEATURE_MOUNT_VERBOSE is not set/CONFIG_FEATURE_MOUNT_VERBOSE=y/' .config
+          sed -i 's/# CONFIG_FREE is not set/CONFIG_FREE=y/' .config
+          sed -i 's/# CONFIG_PS is not set/CONFIG_PS=y/' .config
+          sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
+          sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
+          sed -i 's/# CONFIG_INSMOD is not set/CONFIG_INSMOD=y/' .config
+          sed -i 's/# CONFIG_RMMOD is not set/CONFIG_RMMOD=y/' .config
+          sed -i 's/# CONFIG_LSMOD is not set/CONFIG_LSMOD=y/' .config
+          sed -i 's/# CONFIG_WGET is not set/CONFIG_WGET=y/' .config
+          sed -i 's/# CONFIG_SETSID is not set/CONFIG_SETSID=y/' .config
+          sed -i 's/# CONFIG_CTTYHACK is not set/CONFIG_CTTYHACK=y/' .config
+          sed -i 's/# CONFIG_IFCONFIG is not set/CONFIG_IFCONFIG=y/' .config
+          sed -i 's/# CONFIG_FEATURE_IFCONFIG_STATUS is not set/CONFIG_FEATURE_IFCONFIG_STATUS=y/' .config
+          sed -i 's/# CONFIG_FEATURE_IFCONFIG_HW is not set/CONFIG_FEATURE_IFCONFIG_HW=y/' .config
+          sed -i 's/# CONFIG_PING is not set/CONFIG_PING=y/' .config
+          sed -i 's/# CONFIG_TELNETD is not set/CONFIG_TELNETD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_TELNETD_STANDALONE is not set/CONFIG_FEATURE_TELNETD_STANDALONE=y/' .config
+          sed -i 's/# CONFIG_FTPD is not set/CONFIG_FTPD=y/' .config
+          sed -i 's/# CONFIG_FEATURE_FTPD_WRITE is not set/CONFIG_FEATURE_FTPD_WRITE=y/' .config
+          sed -i 's/# CONFIG_TCPSVD is not set/CONFIG_TCPSVD=y/' .config
+          sed -i 's/# CONFIG_REBOOT is not set/CONFIG_REBOOT=y/' .config
+          sed -i 's/# CONFIG_HALT is not set/CONFIG_HALT=y/' .config
+          sed -i 's/# CONFIG_POWEROFF is not set/CONFIG_POWEROFF=y/' .config
+          yes "" | make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- oldconfig
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
+            EXTRA_CFLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -fno-pie" \
+            EXTRA_LDFLAGS="-static -no-pie" \
+            -j$(nproc)
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
+            CONFIG_PREFIX="${ROOT_DIR}/initramfs" install
+
+          file "${ROOT_DIR}/initramfs/bin/busybox"
+          arm-linux-gnueabi-readelf -A "${ROOT_DIR}/initramfs/bin/busybox" | grep -i cpu_arch
+
+          cd "${ROOT_DIR}/initramfs"
+          mkdir -p proc sys dev tmp etc mnt root
+          rm -f linuxrc
+
+          sudo mknod -m 600 dev/console c 5 1
+          sudo mknod -m 666 dev/null    c 1 3
+          sudo mknod -m 666 dev/zero    c 1 5
+          sudo mknod -m 666 dev/tty     c 5 0
+          sudo mknod -m 666 dev/mem     c 1 1
+          sudo chown -R 0:0 dev
+
+          cat << 'EOF' > init
+          #!/bin/sh
+          exec </dev/console >/dev/console 2>&1
+
+          mount -t proc none /proc
+          mount -t sysfs none /sys
+          mount -t devtmpfs none /dev || true
+          mkdir -p /dev/pts
+          mount -t devpts devpts /dev/pts || true
+
+          ifconfig lo 127.0.0.1 up
+          ifconfig eth0 hw ether 00:1F:3F:A1:B0:48 2>/dev/null || true
+          ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
+          telnetd -l /bin/sh -p 23 2>/dev/null || true
+          tcpsvd -vE 0.0.0.0 21 ftpd -w /tmp >/dev/null 2>&1 &
+
+          echo ""
+          echo "================================================"
+          echo "  LINUX 4.19 LTS BOOTED ON FRITZ!MEDIA 8040!"
+          echo "================================================"
+          uname -a
+          free -m
+          echo ""
+
+          exec setsid cttyhack /bin/sh
+          EOF
+          chmod +x init
+          cp "${ROOT_DIR}/usb595" ./usb595
+          chmod 755 ./usb595
+          find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
+          sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
+          ls -lh "${ROOT_DIR}/initramfs.cpio"
+      - name: Build Linux 4.19 LTS kernel
+        run: |
+          set -e
+          ROOT_DIR=$(pwd)
+          KVER="4.19.325"
+          K_HOST="cdn.kernel.org"
+          K_PATH="pub/linux/kernel/v4.x/linux-${KVER}.tar.xz"
+          wget -q --tries=5 "https://${K_HOST}/${K_PATH}"
+          tar -xf "linux-${KVER}.tar.xz"
+          cd "linux-${KVER}"
+
+          sed -i '/depends on BROKEN/d' drivers/usb/musb/Kconfig
+          sed -i 's/usb_phy_generic_unregister();/usb_phy_generic_unregister((void *)0);/g' drivers/usb/musb/davinci.c
+          sed -i 's/clk_enable(/clk_prepare_enable(/g; s/clk_disable(/clk_disable_unprepare(/g' drivers/usb/musb/davinci.c
+          sed -i 's/if (machine_is_davinci_evm())/if (0)/g' drivers/usb/musb/davinci.c
+          sed -i 's/return -EIO;/return 0;/g' drivers/usb/musb/davinci.c
+          sed -i 's/devm_regulator_get(/devm_regulator_get_optional(/g' drivers/usb/phy/phy-generic.c
+          sed -i 's/switch (plat->mode) {/plat->mode = MUSB_HOST; switch (plat->mode) {/g' drivers/usb/musb/musb_core.c
+          sed -i 's/musb->config->ram_bits/12/g' drivers/usb/musb/musb_core.c
+          sed -i 's/ep_config_from_hw(musb)/ep_config_from_table(musb)/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (musb->config->fifo_cfg)/if (0 \&\& musb->config->fifo_cfg)/g' drivers/usb/musb/musb_core.c
+          sed -i 's/if (epn >= musb->config->num_eps) {/if (epn >= musb->config->num_eps) { cfg++; continue; } if (0) {/g' drivers/usb/musb/musb_core.c
+          sed -i 's/i2c_register_board_info/\/\/i2c_register_board_info/g' arch/arm/mach-davinci/board-dm644x-evm.c
+          sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- davinci_all_defconfig
+
+          sed -i '/CONFIG_IDE/d' .config
+          sed -i '/CONFIG_ATA/d' .config
+          echo "# CONFIG_IDE is not set" >> .config
+          echo "# CONFIG_ATA is not set" >> .config
+
+          ./scripts/config --disable CONFIG_MMC
+          ./scripts/config --disable CONFIG_MMC_DAVINCI
+          ./scripts/config --disable CONFIG_MTD_NAND
+          ./scripts/config --disable CONFIG_MTD_NAND_DAVINCI
+          ./scripts/config --disable CONFIG_DAVINCI_WATCHDOG
+          ./scripts/config --disable CONFIG_NETCONSOLE
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM355
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM646x
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DA830
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DA850
+          ./scripts/config --disable CONFIG_ARCH_DAVINCI_DM365
+          ./scripts/config --disable CONFIG_MACH_SFFSDR
+          ./scripts/config --disable CONFIG_MACH_NEUROS_OSD2
+          ./scripts/config --disable CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE
+          ./scripts/config --enable CONFIG_CC_OPTIMIZE_FOR_SIZE
+
+          ./scripts/config --enable CONFIG_MODULES
+          ./scripts/config --enable CONFIG_MODULE_UNLOAD
+          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --enable CONFIG_MUSB_PIO_ONLY
+          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --enable CONFIG_USB_PHY
+          ./scripts/config --enable CONFIG_NOP_USB_XCEIV
+          ./scripts/config --enable CONFIG_USB_MUSB_HOST
+          ./scripts/config --disable CONFIG_USB_MUSB_DUAL_ROLE
+          ./scripts/config --disable CONFIG_USB_MUSB_GADGET
+          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --enable CONFIG_SCSI
+          ./scripts/config --enable CONFIG_BLK_DEV_SD
+          ./scripts/config --enable CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_VFAT_FS
+          ./scripts/config --enable CONFIG_NLS_CODEPAGE_437
+          ./scripts/config --enable CONFIG_NLS_ISO8859_1
+
+          ./scripts/config --enable CONFIG_BLK_DEV_INITRD
+          ./scripts/config --disable CONFIG_INITRAMFS_COMPRESSION_NONE
+          ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_GZIP
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "${ROOT_DIR}/initramfs.cpio"
+          ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
+          ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
+
+          ./scripts/config --set-str CONFIG_CMDLINE "console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 rdinit=/init clk_ignore_unused"
+          ./scripts/config --enable CONFIG_CMDLINE_FORCE
+          ./scripts/config --enable CONFIG_SERIAL_8250
+          ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
+          ./scripts/config --enable CONFIG_SERIAL_8250_DAVINCI
+          ./scripts/config --enable CONFIG_SERIAL_EARLYCON
+          ./scripts/config --enable CONFIG_DEVTMPFS
+          ./scripts/config --enable CONFIG_DEVTMPFS_MOUNT
+          ./scripts/config --enable CONFIG_DEVPTS_FS
+          ./scripts/config --enable CONFIG_UNIX98_PTYS
+          ./scripts/config --enable CONFIG_GPIO_SYSFS
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- olddefconfig
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            zImage -j$(nproc)
+
+          cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+          ls -l vmlinux arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+          size vmlinux
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            modules -j$(nproc)
+          mkdir -p "${ROOT_DIR}/ko-modules"
+          find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
+
+      - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
+        run: |
+          set -e
+          cat << 'EOF' > stub.S
+          .syntax unified
+          .arm
+          .text
+          .global _start
+          _start:
+              msr cpsr_c, #0xd3
+              mov r0, #0
+              mcr p15, 0, r0, c7, c7, 0
+              mcr p15, 0, r0, c8, c7, 0
+              mrc p15, 0, r0, c1, c0, 0
+              bic r0, r0, #5
+              bic r0, r0, #0x1000
+              mcr p15, 0, r0, c1, c0, 0
+              nop
+              nop
+              mov r0, #0
+              ldr r1, =901
+              mov r2, #0
+              b kernel_start
+          .ltorg
+          .align 5
+          kernel_start:
+              .incbin "zImage-final"
+          EOF
+
+          arm-none-eabi-as -march=armv5te stub.S -o stub.o
+          arm-none-eabi-ld -Ttext 0x80800000 -e _start stub.o -o stub.elf
+          arm-none-eabi-objcopy -O srec stub.elf stub.srec
+          ./srec2bin stub.srec mtd1
+          ls -lh mtd1
+
+      - name: Upload mtd1 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-linux419-flash
+          path: mtd1
+
+      - name: Upload ko modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-ko-modules
+          path: ko-modules/*.ko
