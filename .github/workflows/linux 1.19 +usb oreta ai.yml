@@ -414,6 +414,7 @@ jobs:
           sed -i 's/# CONFIG_KILL is not set/CONFIG_KILL=y/' .config
           sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
           sed -i 's/# CONFIG_INSMOD is not set/CONFIG_INSMOD=y/' .config
+          sed -i 's/# CONFIG_TAIL is not set/CONFIG_TAIL=y/' .config
           sed -i 's/# CONFIG_RMMOD is not set/CONFIG_RMMOD=y/' .config
           sed -i 's/# CONFIG_LSMOD is not set/CONFIG_LSMOD=y/' .config
           sed -i 's/# CONFIG_WGET is not set/CONFIG_WGET=y/' .config
@@ -480,6 +481,23 @@ jobs:
           free -m
           echo ""
 
+          echo ""
+          echo "loading USB modules one by one..."
+          MODS="usb-common usbcore udc-core phy-generic musb_hdrc davinci scsi_mod sd_mod usb-storage nls_cp437 nls_iso8859-1 vfat"
+          echo "present in /lib/modules:"
+          ls /lib/modules
+          for m in $MODS; do
+            if [ -f /lib/modules/$m.ko ]; then
+              echo "insmod $m.ko"
+              insmod /lib/modules/$m.ko
+              echo "   status $?"
+            else
+              echo "MISSING /lib/modules/$m.ko"
+            fi
+          done
+          echo "modules done"
+          dmesg | tail -25
+
           exec setsid cttyhack /bin/sh
           EOF
           chmod +x init
@@ -537,21 +555,24 @@ jobs:
 
           ./scripts/config --enable CONFIG_MODULES
           ./scripts/config --enable CONFIG_MODULE_UNLOAD
-          ./scripts/config --enable CONFIG_USB
+          ./scripts/config --module CONFIG_USB
+          ./scripts/config --module CONFIG_USB_COMMON
           ./scripts/config --enable CONFIG_MUSB_PIO_ONLY
-          ./scripts/config --enable CONFIG_USB_MUSB_HDRC
+          ./scripts/config --module CONFIG_USB_MUSB_HDRC
           ./scripts/config --enable CONFIG_USB_PHY
-          ./scripts/config --enable CONFIG_NOP_USB_XCEIV
+          ./scripts/config --module CONFIG_NOP_USB_XCEIV
+          ./scripts/config --module CONFIG_USB_GADGET
           ./scripts/config --enable CONFIG_USB_MUSB_HOST
           ./scripts/config --disable CONFIG_USB_MUSB_DUAL_ROLE
           ./scripts/config --disable CONFIG_USB_MUSB_GADGET
-          ./scripts/config --enable CONFIG_USB_MUSB_DAVINCI
-          ./scripts/config --enable CONFIG_SCSI
-          ./scripts/config --enable CONFIG_BLK_DEV_SD
-          ./scripts/config --enable CONFIG_USB_STORAGE
-          ./scripts/config --enable CONFIG_VFAT_FS
-          ./scripts/config --enable CONFIG_NLS_CODEPAGE_437
-          ./scripts/config --enable CONFIG_NLS_ISO8859_1
+          ./scripts/config --module CONFIG_USB_MUSB_DAVINCI
+          ./scripts/config --module CONFIG_SCSI
+          ./scripts/config --module CONFIG_BLK_DEV_SD
+          ./scripts/config --module CONFIG_USB_STORAGE
+          ./scripts/config --enable CONFIG_FAT_FS
+          ./scripts/config --module CONFIG_VFAT_FS
+          ./scripts/config --module CONFIG_NLS_CODEPAGE_437
+          ./scripts/config --module CONFIG_NLS_ISO8859_1
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --disable CONFIG_INITRAMFS_COMPRESSION_NONE
@@ -576,17 +597,26 @@ jobs:
 
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
             KCFLAGS="-std=gnu11 -Wno-error" \
-            zImage -j$(nproc)
-
-          cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
-          ls -l vmlinux arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
-          size vmlinux
-
-          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
-            KCFLAGS="-std=gnu11 -Wno-error" \
             modules -j$(nproc)
           mkdir -p "${ROOT_DIR}/ko-modules"
           find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
+          ls -l "${ROOT_DIR}/ko-modules/"
+
+          mkdir -p "${ROOT_DIR}/initramfs/lib/modules"
+          for m in usb-common usbcore udc-core phy-generic musb_hdrc davinci scsi_mod sd_mod usb-storage nls_cp437 nls_iso8859-1 vfat; do
+            cp "${ROOT_DIR}/ko-modules/${m}.ko" "${ROOT_DIR}/initramfs/lib/modules/" || echo "WARNING: ${m}.ko not found"
+          done
+          ls -l "${ROOT_DIR}/initramfs/lib/modules/"
+          ( cd "${ROOT_DIR}/initramfs" && find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio" )
+          sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
+          ls -lh "${ROOT_DIR}/initramfs.cpio"
+
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
+            KCFLAGS="-std=gnu11 -Wno-error" \
+            zImage -j$(nproc)
+          cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+          ls -l vmlinux arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+          size vmlinux
 
       - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
         run: |
