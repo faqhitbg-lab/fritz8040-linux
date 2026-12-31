@@ -1,0 +1,151 @@
+name: Build lv595_scan (ARMv5TE Static)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compile lv595_scan
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabi
+
+          cat << 'EOF' > lv595_scan.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+
+          #define GPIO_BASE      0x01C67000
+          #define DIR01_OFF      0x0010
+          #define SET_DATA01_OFF 0x0018
+          #define CLR_DATA01_OFF 0x001C
+
+          #define DIR23_OFF      0x0038
+          #define SET_DATA23_OFF 0x0040
+          #define CLR_DATA23_OFF 0x0044
+
+          static volatile uint8_t *gpio_base;
+
+          static inline uint32_t rd32(uint32_t off) {
+              return *(volatile uint32_t *)(gpio_base + off);
+          }
+
+          static inline void wr32(uint32_t off, uint32_t val) {
+              *(volatile uint32_t *)(gpio_base + off) = val;
+          }
+
+          static inline void gpio_set(int pin, int val) {
+              if (pin < 32) {
+                  wr32(val ? SET_DATA01_OFF : CLR_DATA01_OFF, (1U << pin));
+              } else {
+                  wr32(val ? SET_DATA23_OFF : CLR_DATA23_OFF, (1U << (pin - 32)));
+              }
+          }
+
+          static void shift_out_16(int ser, int srclk, int rclk, uint16_t data) {
+              gpio_set(rclk, 0);
+              gpio_set(srclk, 0);
+              usleep(10);
+
+              for (int bit = 15; bit >= 0; bit--) {
+                  gpio_set(ser, (data >> bit) & 1);
+                  usleep(10);
+                  gpio_set(srclk, 1);
+                  usleep(10);
+                  gpio_set(srclk, 0);
+                  usleep(10);
+              }
+
+              gpio_set(rclk, 1);
+              usleep(10);
+              gpio_set(rclk, 0);
+          }
+
+          int main(int argc, char **argv) {
+              int start_idx = 1;
+              if (argc > 1) {
+                  start_idx = atoi(argv[1]);
+                  if (start_idx < 1) start_idx = 1;
+              }
+
+              int fd = open("/dev/mem", O_RDWR | O_SYNC);
+              if (fd < 0) {
+                  perror("open /dev/mem");
+                  return 1;
+              }
+
+              gpio_base = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, GPIO_BASE);
+              if (gpio_base == MAP_FAILED) {
+                  perror("mmap");
+                  close(fd);
+                  return 1;
+              }
+
+              /* 8 candidate output pins from EVA (excluding GPIO39 LAN PHY reset) */
+              const int pins[8] = {3, 4, 5, 6, 7, 37, 38, 40};
+
+              /* Configure candidate pins as outputs (0 = output in DaVinci DIR regs) */
+              uint32_t dir01 = rd32(DIR01_OFF);
+              uint32_t dir23 = rd32(DIR23_OFF);
+              dir01 &= ~((1U << 3) | (1U << 4) | (1U << 5) | (1U << 6) | (1U << 7));
+              dir23 &= ~((1U << (37 - 32)) | (1U << (38 - 32)) | (1U << (40 - 32)));
+              wr32(DIR01_OFF, dir01);
+              wr32(DIR23_OFF, dir23);
+
+              printf("Starting SN74LV595A 336-combination scan (1s per step)...\n");
+              printf("Watch front LEDs and USB +5V! Note the [NNN] number if anything turns on.\n\n");
+
+              int idx = 0;
+              for (int i = 0; i < 8; i++) {
+                  for (int j = 0; j < 8; j++) {
+                      if (j == i) continue;
+                      for (int k = 0; k < 8; k++) {
+                          if (k == i || k == j) continue;
+                          idx++;
+                          if (idx < start_idx) continue;
+
+                          int ser   = pins[i];
+                          int srclk = pins[j];
+                          int rclk  = pins[k];
+
+                          /* Clear all 8 pins first */
+                          for (int p = 0; p < 8; p++) gpio_set(pins[p], 0);
+                          usleep(50);
+
+                          /* Shift in 16 ones (0xFFFF) and latch */
+                          shift_out_16(ser, srclk, rclk, 0xFFFF);
+
+                          printf("[%03d/336] SER=GPIO%-2d  SRCLK=GPIO%-2d  RCLK=GPIO%-2d\n",
+                                 idx, ser, srclk, rclk);
+                          fflush(stdout);
+
+                          sleep(1);
+
+                          /* Clear back to 0x0000 before next combination */
+                          shift_out_16(ser, srclk, rclk, 0x0000);
+                      }
+                  }
+              }
+
+              printf("\nScan complete.\n");
+              munmap((void *)gpio_base, 0x1000);
+              close(fd);
+              return 0;
+          }
+          EOF
+
+          arm-linux-gnueabi-gcc -march=armv5te -static -Os -s lv595_scan.c -o lv595_scan
+          ls -lh lv595_scan
+
+      - name: Upload lv595_scan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-lv595-scan
+          path: lv595_scan
