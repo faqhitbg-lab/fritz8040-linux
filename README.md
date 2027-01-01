@@ -8,9 +8,24 @@ Working custom **Linux 4.19.325 LTS** kernel and minimal **BusyBox** initramfs f
 
 ---
 
+## Working Workflow File / Работещ файл за компилиране
+
+- **Working USB + Linux 4.19 Workflow:** `.github/workflows/Linux 4.19 LTS Flash+usbTEST.yml`
+
+### How to Build It Yourself (GitHub Actions) / Как да го компилирате сами
+
+1. **Fork** this repository to your own GitHub account (click **Fork** at the top right).
+2. Open the **Actions** tab in your forked repository (if prompted, click **"I understand my workflows, go ahead and enable them"**).
+3. On the left sidebar, select **`Linux 4.19 LTS Flash+usbTEST.yml`**.
+4. Click the **Run workflow** dropdown button on the right, then click the green **Run workflow** button.
+5. Wait ~5–7 minutes for the build to finish.
+6. Open the completed run, scroll down to **Artifacts**, and download **`fritz8040-linux419-flash`** (extract the ZIP archive to get the **`mtd1`** image file).
+
+---
+
 ## What Works Out of the Box (100% Tested on Real Hardware)
 
-- **Bootloader Compatibility:** Packaged via `srec2bin` at load address `0x80800000` (`MACH_TYPE = 901`) with a custom MMU/cache-off ARM stub so the stock **AVM EVA 1.416** bootloader boots `mtd1` directly from flash without errors.
+- **Bootloader Compatibility:** Packaged via OpenWrt `srec2bin` at load address `0x80800000` (`MACH_TYPE = 901`) with a custom MMU/cache-off ARM stub so the stock **AVM EVA 1.416** bootloader boots `mtd1` directly from flash without errors.
 - **Onboard USB +5V Power & Front Panel LEDs:** Automatically initialized inside the kernel (`arch_initcall`) via the two onboard **SN74LV595A** shift registers (`GPIO37–40` after clearing SPI bit `0x100` in `PINMUX1`):
   - **USB Host +5V (4.95V):** Enabled automatically (`chip1 = 0x02`, controls `MP2364DF` Channel A) — USB flash drives work directly without an external powered hub.
   - **Front Panel LED:** Yellow Power LED enabled (`chip0 = 0x01`).
@@ -20,6 +35,39 @@ Working custom **Linux 4.19.325 LTS** kernel and minimal **BusyBox** initramfs f
   - **Telnet:** Active on port `23` (`telnet 192.168.178.1`).
   - **Anonymous FTP:** Active on port `21` with write access to `/tmp`.
 - **Serial Console (UART0):** Clean shell output at `115200 bps` (8N1, no flow control).
+
+---
+
+## AVM EVA 1.416 Bootloader Specifics / Особености на EVA 1.416
+
+- **Image Format & Load Address:** EVA 1.416 expects a raw executable image packaged in AVM/ADAM2 `srec2bin` format linked at RAM load address **`0x80800000`** (partition `mtd1` at flash `0x02060000 – 0x04000000`). Standard `uImage` files or unstripped/oversized kernels will be rejected or crash during decompression.
+- **CPU State on Hand-off:** EVA jumps to `0x80800000` with caches/MMU in bootloader state and does not pass standard ATAGs (`Machine ID = 901` for `DaVinci DM644x EVM` must be set explicitly in the pre-boot stub).
+- **Clocking:** The board uses a `27.000 MHz` crystal with a TI `CDCE949` PLL (`SYSCLK = 162 MHz`, CPU `297 MHz`), requiring `81000000` timer patching in `dm644x.c` and `console=ttyS0,345600n8` so UART0 outputs at exact `115200 bps`.
+- **Peripherals in EVA:** EVA does **not** enable the USB VBUS power rail or the `SN74LV595A` shift registers—they remain off until initialized by the Linux kernel.
+
+---
+
+## Flashing Method (100% Working) / Метод за качване (100% работещ)
+
+> **Important:** Connect your PC directly to the FRITZ!Media 8040 Ethernet port with a static PC IP **`192.168.178.10`** (subnet `255.255.255.0`) and connect a USB-to-TTL serial adapter (`3.3V`) to UART0.
+
+1. **Stop EVA 1.416 in PuTTY (`115200 bps`, 8N1, Flow control: None):**
+   - Power on the board and watch PuTTY.
+   - As soon as the prompt **`Eva_AVM >`** appears, immediately press **any letter key followed by `Enter`** to interrupt auto-boot and keep EVA in bootloader mode.
+
+2. **Upload `mtd1` from your PC (`192.168.178.10`) using `ncftp`:**
+   Open a terminal/command prompt in the folder containing the `mtd1` file and run:
+   ```text
+   ncftp -u adam2 -p adam2 192.168.178.1
+   binary
+   quote MEDIA FLSH
+   put mtd1
+   quit
+   ```
+
+3. **Reboot:**
+   - Wait until the progress dots (`......`) finish writing to flash and `put mtd1` completes.
+   - Power-cycle (unplug and plug back in) the FRITZ!Media 8040 **without pressing anything in PuTTY**—Linux 4.19 will boot automatically.
 
 ---
 
@@ -46,14 +94,6 @@ Working custom **Linux 4.19.325 LTS** kernel and minimal **BusyBox** initramfs f
 - **`chip1` (Board Power & Peripherals):**
   - `0x01` — LAN PHY Reset (`0` = normal operation, `1` = PHY reset / link down)
   - `0x02` — USB `+5V` Enable (`1` = 4.95V ON, `0` = OFF)
-
----
-
-## How to Build or Download
-
-1. **Download prebuilt image:** Go to the **Actions** tab (or **Releases** if published), open the latest successful workflow run, and download the **`fritz8040-linux419-flash`** artifact (contains the ready-to-flash `mtd1` binary).
-2. **Build yourself:** Fork this repository, open the **Actions** tab, select **Build Linux 4.19 LTS Flash (Fritz!Media 8040)**, and click **Run workflow**.
-3. **Flashing:** Flash the resulting `mtd1` image to partition `mtd1` (`0x02060000 – 0x04000000`) via EVA bootloader FTP (`MEDIA FLSH` / `PUT mtd1 mtd1`).
 
 ---
 
