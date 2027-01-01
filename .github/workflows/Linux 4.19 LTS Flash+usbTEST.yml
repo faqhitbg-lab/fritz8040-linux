@@ -146,7 +146,7 @@ jobs:
           ifconfig eth0 hw ether 00:1F:3F:A1:B0:48 2>/dev/null || true
           ifconfig eth0 192.168.178.1 netmask 255.255.255.0 up 2>/dev/null || true
           telnetd -l /bin/sh -p 23 2>/dev/null || true
-          tcpsvd -vE 0.0.0.0 21 ftpd -w /tmp >/dev/null 2>&1 &
+          tcpsvd -vE 0.0.0.0 21 /bin/busybox ftpd -A -w /tmp >/dev/null 2>&1 &
 
           echo ""
           echo "================================================"
@@ -156,22 +156,21 @@ jobs:
           free -m
           echo ""
 
-          echo ""
-          echo "loading USB modules one by one..."
-          MODS="usb-common usbcore udc-core phy-generic musb_hdrc davinci scsi_mod sd_mod usb-storage nls_cp437 nls_iso8859-1 vfat"
-          echo "present in /lib/modules:"
-          ls /lib/modules
-          for m in $MODS; do
-            if [ -f /lib/modules/$m.ko ]; then
-              echo "insmod $m.ko"
-              insmod /lib/modules/$m.ko
-              echo "   status $?"
-            else
-              echo "MISSING /lib/modules/$m.ko"
-            fi
-          done
-          echo "modules done"
-          dmesg | tail -25
+          echo "Loading USB modules..."
+          insmod /lib/modules/usb-common.ko
+          insmod /lib/modules/usbcore.ko
+          insmod /lib/modules/udc-core.ko
+          insmod /lib/modules/phy-generic.ko
+          insmod /lib/modules/musb_hdrc.ko
+          insmod /lib/modules/davinci.ko
+          insmod /lib/modules/scsi_mod.ko
+          insmod /lib/modules/sd_mod.ko
+          insmod /lib/modules/usb-storage.ko
+          insmod /lib/modules/nls_cp437.ko
+          insmod /lib/modules/nls_iso8859-1.ko
+          insmod /lib/modules/vfat.ko
+          sleep 2
+          mount -t vfat /dev/sda1 /mnt 2>/dev/null || true
 
           exec setsid cttyhack /bin/sh
           EOF
