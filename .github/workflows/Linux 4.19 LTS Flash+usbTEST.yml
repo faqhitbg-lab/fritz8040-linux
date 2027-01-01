@@ -90,7 +90,6 @@ jobs:
           sed -i 's/# CONFIG_DMESG is not set/CONFIG_DMESG=y/' .config
           sed -i 's/# CONFIG_INSMOD is not set/CONFIG_INSMOD=y/' .config
           sed -i 's/# CONFIG_TAIL is not set/CONFIG_TAIL=y/' .config
-          sed -i 's/# CONFIG_GREP is not set/CONFIG_GREP=y/' .config
           sed -i 's/# CONFIG_RMMOD is not set/CONFIG_RMMOD=y/' .config
           sed -i 's/# CONFIG_LSMOD is not set/CONFIG_LSMOD=y/' .config
           sed -i 's/# CONFIG_WGET is not set/CONFIG_WGET=y/' .config
@@ -118,6 +117,9 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabi- \
             CC="${ROOT_DIR}/musl-sysroot/bin/musl-gcc" \
             CONFIG_PREFIX="${ROOT_DIR}/initramfs" install
+
+          file "${ROOT_DIR}/initramfs/bin/busybox"
+          arm-linux-gnueabi-readelf -A "${ROOT_DIR}/initramfs/bin/busybox" | grep -i cpu_arch
 
           cd "${ROOT_DIR}/initramfs"
           mkdir -p proc sys dev tmp etc mnt root
@@ -154,23 +156,29 @@ jobs:
           free -m
           echo ""
 
-          echo "Loading USB modules..."
+          echo ""
+          echo "loading USB modules one by one..."
           MODS="usb-common usbcore udc-core phy-generic musb_hdrc davinci scsi_mod sd_mod usb-storage nls_cp437 nls_iso8859-1 vfat"
+          echo "present in /lib/modules:"
+          ls /lib/modules
           for m in $MODS; do
             if [ -f /lib/modules/$m.ko ]; then
+              echo "insmod $m.ko"
               insmod /lib/modules/$m.ko
+              echo "   status $?"
             else
               echo "MISSING /lib/modules/$m.ko"
             fi
           done
-          echo "USB modules loaded."
-          dmesg | tail -n 20
+          echo "modules done"
+          dmesg | tail -25
 
           exec setsid cttyhack /bin/sh
           EOF
           chmod +x init
           find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio"
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
+          ls -lh "${ROOT_DIR}/initramfs.cpio"
       - name: Build Linux 4.19 LTS kernel
         run: |
           set -e
@@ -197,6 +205,8 @@ jobs:
           sed -i 's/27000000/81000000/g' arch/arm/mach-davinci/dm644x.c
 
           cat << 'EOF_PATCH' >> arch/arm/mach-davinci/board-dm644x-evm.c
+
+          #include <linux/delay.h>
 
           static int __init fritz8040_lv595_init(void)
           {
@@ -302,8 +312,7 @@ jobs:
 
           ./scripts/config --enable CONFIG_BLK_DEV_INITRD
           ./scripts/config --disable CONFIG_INITRAMFS_COMPRESSION_NONE
-          ./scripts/config --disable CONFIG_INITRAMFS_COMPRESSION_GZIP
-          ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_XZ
+          ./scripts/config --enable CONFIG_INITRAMFS_COMPRESSION_GZIP
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "${ROOT_DIR}/initramfs.cpio"
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
@@ -327,14 +336,13 @@ jobs:
             modules -j$(nproc)
           mkdir -p "${ROOT_DIR}/ko-modules"
           find . -name "*.ko" -exec cp {} "${ROOT_DIR}/ko-modules/" \;
+          ls -l "${ROOT_DIR}/ko-modules/"
 
           mkdir -p "${ROOT_DIR}/initramfs/lib/modules"
           for m in usb-common usbcore udc-core phy-generic musb_hdrc davinci scsi_mod sd_mod usb-storage nls_cp437 nls_iso8859-1 vfat; do
-            cp "${ROOT_DIR}/ko-modules/${m}.ko" "${ROOT_DIR}/initramfs/lib/modules/"
-            arm-linux-gnueabi-strip --strip-unneeded "${ROOT_DIR}/initramfs/lib/modules/${m}.ko"
+            cp "${ROOT_DIR}/ko-modules/${m}.ko" "${ROOT_DIR}/initramfs/lib/modules/" || echo "WARNING: ${m}.ko not found"
           done
-          ls -lh "${ROOT_DIR}/initramfs/lib/modules/"
-
+          ls -l "${ROOT_DIR}/initramfs/lib/modules/"
           ( cd "${ROOT_DIR}/initramfs" && find . -print0 | sudo cpio --null -ov --format=newc > "${ROOT_DIR}/initramfs.cpio" )
           sudo chown $(id -u):$(id -g) "${ROOT_DIR}/initramfs.cpio"
           ls -lh "${ROOT_DIR}/initramfs.cpio"
@@ -343,7 +351,8 @@ jobs:
             KCFLAGS="-std=gnu11 -Wno-error" \
             zImage -j$(nproc)
           cp arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
-          ls -lh "${ROOT_DIR}/zImage-final"
+          ls -l vmlinux arch/arm/boot/zImage "${ROOT_DIR}/zImage-final"
+          size vmlinux
 
       - name: Wrap with MMU-off stub & package with srec2bin (0x80800000)
         run: |
@@ -385,3 +394,9 @@ jobs:
         with:
           name: fritz8040-linux419-flash
           path: mtd1
+
+      - name: Upload ko modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: fritz8040-ko-modules
+          path: ko-modules/*.ko
