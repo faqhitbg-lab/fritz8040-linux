@@ -3,8 +3,8 @@
 Working custom **Linux 4.19.325 LTS** kernel and minimal **BusyBox** initramfs for the **AVM FRITZ!Media 8040** (`HWRevision = 123.1.0.0`, `ProductID = Fritz_Box_Davinci`, TI TMS320DM6444ZWT / ARM926EJ-S).
 
 > **Note / Забележка:**  
-> I have no prior knowledge of Linux kernel development or Python. Everything in this repository—hardware reverse engineering, register mapping, kernel patches, and the GitHub Actions build workflow—was researched, debugged, and built step by step with AI assistance.  
-> *Нямам познания по Linux ядро или Python програмиране. Всичко в това хранилище — хардуерният анализ, намирането на регистрите, пачовете за ядрото и автоматизираното компилиране в GitHub Actions — е направено стъпка по стъпка с помощта на AI.*
+> I have no prior knowledge of Linux kernel development or Python. Everything in this repository—hardware reverse engineering, register mapping, kernel patches, and the GitHub Actions build workflow—was researched, debugged, and built step by step with AI assistance after a great deal of time, stress, and mistakes.  
+> *Нямам познания по Linux ядро или Python програмиране. Всичко в това хранилище — хардуерният анализ, намирането на регистрите, пачовете за ядрото и автоматизираното компилиране в GitHub Actions — е направено стъпка по стъпка с помощта на AI gemini след изключително много време нерви и грешки.*
 
 ---
 
