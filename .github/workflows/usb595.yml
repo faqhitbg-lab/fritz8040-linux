@@ -1,278 +1,517 @@
-/* usb595.c - tiny freestanding helper for the two SN74LV595A shift
- * registers on AVM FRITZ!Media 8040 (TI DM6446 / ARM926EJ-S).
- *
- * No libc, no external deps: raw syscalls only, ~1-2 KB binary.
- *
- * Build (ARMv5TE, ARM mode, soft float):
- *   arm-linux-gnueabi-gcc -marm -march=armv5te -mfloat-abi=soft \
- *        -O2 -ffreestanding -fno-builtin -fno-stack-protector \
- *        -nostdlib -static -o usb595 usb595.c
- *
- * Needs /dev/mem in the initramfs:   mknod /dev/mem c 1 1
- *
- * Pin mapping (as used by EVA):
- *   GPIO37 (bit 0x20  in bank23) = SRCLK of 595 #0 (pin 11)
- *   GPIO38 (bit 0x40  in bank23) = SRCLK of 595 #1 (pin 11)
- *   GPIO39 (bit 0x80  in bank23) = RCLK  of both  (pin 12)
- *   GPIO40 (bit 0x100 in bank23) = SER   data    (pin 14)
- *   byte bit0 = QA (pin 15), bit1 = QB (pin 1), ... bit7 = QH (pin 7)
- *
- * Commands:
- *   info             print PINMUX1, DIR23, OUT23, IN23
- *   pinmux           clear PINMUX1.SPI (keeps UART0), print before/after
- *   dir              make GPIO37..40 outputs (DIR23 |= 0x1E0)
- *   s <0|1> <hex>    shift one byte into chip 0/1 (no latch)
- *   l                pulse RCLK (latch both chips)
- *   w <0|1> <hex>    shift + latch
- *   both <hex>       shift same byte into both chips + latch
- *   sweep [ms]       walking-1 through both chips, default 1000 ms step
- */
+# usb595.yml - GitHub Actions workflow: builds the tiny "usb595" tool
+# (bit-bang helper for the two SN74LV595A chips on the AVM FRITZ!Media 8040).
+# Run it from the Actions tab (Run workflow) and download the artifact
+# "usb595" at the bottom of the run page.
 
-typedef unsigned int u32;
+name: build usb595
 
-#define GPIO_PA  0x01C67000u
-#define CTRL_PA  0x01C40000u
+on:
+  workflow_dispatch:
 
-#define O_RDWR   2
-#define O_SYNC   04010000
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install ARM cross compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabi
+          arm-linux-gnueabi-gcc --version | head -1
 
-/* ---- raw syscalls (ARM EABI) ------------------------------------------ */
+      - name: Create sources
+        run: |
+          cat > usb595.c <<'EOF_C'
+          /* usb595.c - helper for the two SN74LV595A shift registers on
+           * AVM FRITZ!Media 8040 (TI DM6446 / ARM926EJ-S).
+           *
+           * Plain C, no libc: the syscall stubs live in start.S.
+           *
+           * Build:
+           *   arm-linux-gnueabi-gcc -marm -march=armv5te -mfloat-abi=soft \
+           *        -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+           *        -nostdlib -static -o usb595 usb595.c start.S
+           *
+           * Needs /dev/mem:   mknod /dev/mem c 1 1   (already in the initramfs)
+           *
+           * Pin mapping (as used by EVA):
+           *   GPIO37 (0x20  in bank 23) = SRCLK of 595 #0 (pin 11)
+           *   GPIO38 (0x40  in bank 23) = SRCLK of 595 #1 (pin 11)
+           *   GPIO39 (0x80  in bank 23) = RCLK  of both  (pin 12)
+           *   GPIO40 (0x100 in bank 23) = SER   data    (pin 14)
+           *   byte bit0 = QA (pin 15), bit1 = QB (pin 1), ... bit7 = QH (pin 7)
+           *
+           * Commands:
+           *   cycle [ms] [start]  walk through the whole test table, default 1000 ms
+           *                       per step, loop forever; start = step number (1..36)
+           *   table               print the test table without driving anything
+           *   info                print PINMUX0/1, DIR23, OUT23, IN23
+           *   pinmux              clear PINMUX1.SPI (keeps UART0), print before/after
+           *   dir                 make GPIO37..40 outputs (DaVinci: DIR bit 0 = output)
+           *   s <0|1> <hex>       shift one byte into chip 0/1 (no latch)
+           *   l                   pulse RCLK (latch both chips)
+           *   w <0|1> <hex>       shift + latch
+           *   both <hex>          shift the same byte into both chips + latch
+           *   set <hex0> <hex1>   chip0 and chip1 get different bytes + latch
+           *   sweep [ms]          old 16-step walking-1 through both chips
+           */
 
-static int x_open(const char *p, int fl)
-{
-	register long r0 __asm__("r0") = (long)p;
-	register long r1 __asm__("r1") = fl;
-	register long r2 __asm__("r2") = 0;
-	register long r7 __asm__("r7") = 5;
-	__asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
-	return (int)r0;
-}
+          typedef unsigned int u32;
 
-static long x_write(int fd, const void *b, long n)
-{
-	register long r0 __asm__("r0") = fd;
-	register long r1 __asm__("r1") = (long)b;
-	register long r2 __asm__("r2") = n;
-	register long r7 __asm__("r7") = 4;
-	__asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
-	return r0;
-}
+          #define GPIO_PA  0x01C67000u
+          #define CTRL_PA  0x01C40000u
 
-static long x_mmap2(long addr, long len, long prot, long flags, long fd, long pgoff)
-{
-	register long r0 __asm__("r0") = addr;
-	register long r1 __asm__("r1") = len;
-	register long r2 __asm__("r2") = prot;
-	register long r3 __asm__("r3") = flags;
-	register long r4 __asm__("r4") = fd;
-	register long r5 __asm__("r5") = pgoff;
-	register long r7 __asm__("r7") = 192;
-	__asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory");
-	return r0;
-}
+          #define O_RDWR   2
+          #define O_SYNC   04010000
 
-struct ts { int s; int ns; };
+          /* implemented in start.S */
+          extern int  x_open(const char *p, int fl);
+          extern long x_write(int fd, const void *b, long n);
+          extern long x_mmap2(void *addr, long len, long prot, long flags, long fd, long pgoff);
+          extern void x_sleep(const void *ts);
 
-static void x_sleep_ms(int ms)
-{
-	struct ts t;
-	register long r0 __asm__("r0");
-	register long r1 __asm__("r1") = 0;
-	register long r7 __asm__("r7") = 162;
-	t.s  = ms / 1000;
-	t.ns = (ms % 1000) * 1000000;
-	r0 = (long)&t;
-	__asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r7) : "memory");
-}
+          /* ---- tiny output helpers ---------------------------------------------- */
 
-/* ---- tiny output helpers ---------------------------------------------- */
+          static void putstr(const char *s)
+          {
+          	long n = 0;
+          	while (s[n])
+          		n++;
+          	x_write(1, s, n);
+          }
 
-static int my_strcmp(const char *a, const char *b);
+          static void puthex(u32 v)
+          {
+          	char b[11];
+          	int i;
 
-static void putstr(const char *s)
-{
-	long n = 0;
-	while (s[n]) n++;
-	x_write(1, s, n);
-}
+          	b[0] = '0';
+          	b[1] = 'x';
+          	for (i = 0; i < 8; i++) {
+          		u32 d = (v >> (28 - 4 * i)) & 0xf;
+          		b[2 + i] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+          	}
+          	b[10] = '\n';
+          	x_write(1, b, 11);
+          }
 
-static void puthex(u32 v)
-{
-	char b[11];
-	int i;
-	b[0] = '0'; b[1] = 'x';
-	for (i = 0; i < 8; i++) {
-		u32 d = (v >> (28 - 4 * i)) & 0xf;
-		b[2 + i] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
-	}
-	b[10] = '\n';
-	x_write(1, b, 11);
-}
+          static void puthexbyte(u32 v)          /* two hex digits, no newline */
+          {
+          	char b[2];
+          	u32 hi = (v >> 4) & 0xf;
+          	u32 lo = v & 0xf;
 
-static u32 parsenum(const char *s)
-{
-	u32 v = 0;
-	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
-	for (; *s; s++) {
-		char c = *s;
-		v <<= 4;
-		if (c >= '0' && c <= '9') v |= (u32)(c - '0');
-		else if (c >= 'a' && c <= 'f') v |= (u32)(c - 'a' + 10);
-		else if (c >= 'A' && c <= 'F') v |= (u32)(c - 'A' + 10);
-		else break;
-	}
-	return v;
-}
+          	b[0] = (char)(hi < 10 ? '0' + hi : 'a' + hi - 10);
+          	b[1] = (char)(lo < 10 ? '0' + lo : 'a' + lo - 10);
+          	x_write(1, b, 2);
+          }
 
-/* ---- registers --------------------------------------------------------- */
+          static const u32 pow10[] = {
+          	1000000000u, 100000000u, 10000000u, 1000000u,
+          	100000u, 10000u, 1000u, 100u, 10u, 1u
+          };
 
-static volatile u32 *g;   /* 0x01C67000 GPIO */
-static volatile u32 *cm;  /* 0x01C40000 control module */
+          static void putdec(u32 v)              /* no division, no libgcc */
+          {
+          	int i, started = 0;
 
-#define DIR23    g[0x38 / 4]
-#define OUT23    g[0x3C / 4]
-#define SET23    g[0x40 / 4]
-#define CLR23    g[0x44 / 4]
-#define IN23     g[0x48 / 4]
-#define PINMUX0  cm[0x00 / 4]
-#define PINMUX1  cm[0x04 / 4]
+          	for (i = 0; i < 10; i++) {
+          		u32 p = pow10[i];
+          		int d = 0;
 
-#define M_CLK0   0x20u   /* GPIO37 SRCLK #0 */
-#define M_CLK1   0x40u   /* GPIO38 SRCLK #1 */
-#define M_LATCH  0x80u   /* GPIO39 RCLK      */
-#define M_DATA   0x100u  /* GPIO40 SER       */
-#define M_ALL    (M_CLK0 | M_CLK1 | M_LATCH | M_DATA)
+          		while (v >= p) {
+          			v -= p;
+          			d++;
+          		}
+          		if (d || started || p == 1u) {
+          			char c = (char)('0' + d);
+          			x_write(1, &c, 1);
+          			started = 1;
+          		}
+          	}
+          }
 
-static void shift(int chip, u32 v)
-{
-	u32 clk = chip ? M_CLK1 : M_CLK0;
-	int i;
-	for (i = 7; i >= 0; i--) {          /* MSB first */
-		CLR23 = clk;                 /* SRCLK low  */
-		if ((v >> i) & 1u) SET23 = M_DATA; else CLR23 = M_DATA;
-		SET23 = clk;                 /* SRCLK high */
-	}
-	CLR23 = clk;
-}
+          static u32 parsenum(const char *s)
+          {
+          	u32 v = 0;
 
-static void latch(void)
-{
-	SET23 = M_LATCH;
-	CLR23 = M_LATCH;
-}
+          	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+          		s += 2;
+          	for (; *s; s++) {
+          		char c = *s;
+          		v <<= 4;
+          		if (c >= '0' && c <= '9')
+          			v |= (u32)(c - '0');
+          		else if (c >= 'a' && c <= 'f')
+          			v |= (u32)(c - 'a' + 10);
+          		else if (c >= 'A' && c <= 'F')
+          			v |= (u32)(c - 'A' + 10);
+          		else
+          			break;
+          	}
+          	return v;
+          }
 
-/* ---- commands ---------------------------------------------------------- */
+          static u32 parsedec(const char *s)
+          {
+          	u32 v = 0;
 
-static void cmd_info(void)
-{
-	putstr("PINMUX0 "); puthex(PINMUX0);
-	putstr("PINMUX1 "); puthex(PINMUX1);
-	putstr("DIR23   "); puthex(DIR23);
-	putstr("OUT23   "); puthex(OUT23);
-	putstr("IN23    "); puthex(IN23);
-}
+          	while (*s >= '0' && *s <= '9') {
+          		v = v * 10u + (u32)(*s - '0');
+          		s++;
+          	}
+          	return v;
+          }
 
-static void cmd_pinmux(void)
-{
-	u32 v = PINMUX1;
-	putstr("before  "); puthex(v);
-	if (v & 0x100u) {
-		PINMUX1 = (v & ~0x100u) | 1u;   /* drop SPI, keep UART0 */
-		putstr("after   "); puthex(PINMUX1);
-	} else {
-		putstr("SPI bit already 0, nothing to do\n");
-	}
-}
+          static int my_strcmp(const char *a, const char *b)
+          {
+          	while (*a && *a == *b) {
+          		a++;
+          		b++;
+          	}
+          	return (unsigned char)*a - (unsigned char)*b;
+          }
 
-static void cmd_dir(void)
-{
-	DIR23 |= M_ALL;
-	putstr("DIR23   "); puthex(DIR23);
-}
+          /* ---- registers --------------------------------------------------------- */
 
-static void cmd_sweep(int ms)
-{
-	int chip, bit;
-	for (chip = 0; chip < 2; chip++) {
-		for (bit = 0; bit < 8; bit++) {
-			putstr(chip ? "chip1 bit " : "chip0 bit ");
-			puthex(1u << bit);
-			/* both chips written so latch is deterministic */
-			shift(0, chip == 0 ? (1u << bit) : 0u);
-			shift(1, chip == 1 ? (1u << bit) : 0u);
-			latch();
-			x_sleep_ms(ms);
-		}
-	}
-	putstr("sweep done, all zeros\n");
-	shift(0, 0); shift(1, 0); latch();
-}
+          static volatile u32 *g;   /* 0x01C67000 GPIO */
+          static volatile u32 *cm;  /* 0x01C40000 control module */
 
-int main(int argc, char **argv)
-{
-	int fd;
-	long r;
+          #define DIR23    g[0x38 / 4]
+          #define OUT23    g[0x3C / 4]
+          #define SET23    g[0x40 / 4]
+          #define CLR23    g[0x44 / 4]
+          #define IN23     g[0x48 / 4]
+          #define PINMUX0  cm[0x00 / 4]
+          #define PINMUX1  cm[0x04 / 4]
 
-	if (argc < 2) {
-		putstr("usage: usb595 info|pinmux|dir|s <0|1> <hex>|l|w <0|1> <hex>|both <hex>|sweep [ms]\n");
-		return 1;
-	}
+          #define M_CLK0   0x20u   /* GPIO37 SRCLK #0 */
+          #define M_CLK1   0x40u   /* GPIO38 SRCLK #1 */
+          #define M_LATCH  0x80u   /* GPIO39 RCLK      */
+          #define M_DATA   0x100u  /* GPIO40 SER       */
+          #define M_ALL    (M_CLK0 | M_CLK1 | M_LATCH | M_DATA)
 
-	fd = x_open("/dev/mem", O_RDWR | O_SYNC);
-	if (fd < 0) {
-		putstr("open /dev/mem failed: mknod /dev/mem c 1 1\n");
-		return 1;
-	}
+          static void shift(int chip, u32 v)
+          {
+          	u32 clk = chip ? M_CLK1 : M_CLK0;
+          	int i;
 
-	r = x_mmap2(0, 0x1000, 3 /*RW*/, 1 /*MAP_SHARED*/, fd, (long)(GPIO_PA >> 12));
-	if (r < 0) { putstr("mmap GPIO failed\n"); return 1; }
-	g = (volatile u32 *)r;
+          	for (i = 7; i >= 0; i--) {          /* MSB first */
+          		CLR23 = clk;                 /* SRCLK low  */
+          		if ((v >> i) & 1u)
+          			SET23 = M_DATA;
+          		else
+          			CLR23 = M_DATA;
+          		SET23 = clk;                 /* SRCLK high */
+          	}
+          	CLR23 = clk;
+          }
 
-	r = x_mmap2(0, 0x1000, 3, 1, fd, (long)(CTRL_PA >> 12));
-	if (r < 0) { putstr("mmap CTRL failed\n"); return 1; }
-	cm = (volatile u32 *)r;
+          static void latch(void)
+          {
+          	SET23 = M_LATCH;
+          	CLR23 = M_LATCH;
+          }
 
-	if (!my_strcmp(argv[1], "info")) {
-		cmd_info();
-	} else if (!my_strcmp(argv[1], "pinmux")) {
-		cmd_pinmux();
-	} else if (!my_strcmp(argv[1], "dir")) {
-		cmd_dir();
-	} else if (!my_strcmp(argv[1], "s") && argc >= 4) {
-		shift(parsenum(argv[2]) ? 1 : 0, parsenum(argv[3]));
-	} else if (!my_strcmp(argv[1], "l")) {
-		latch();
-	} else if (!my_strcmp(argv[1], "w") && argc >= 4) {
-		shift(parsenum(argv[2]) ? 1 : 0, parsenum(argv[3]));
-		latch();
-	} else if (!my_strcmp(argv[1], "both") && argc >= 3) {
-		u32 v = parsenum(argv[2]);
-		shift(0, v); shift(1, v); latch();
-	} else if (!my_strcmp(argv[1], "sweep")) {
-		int ms = argc >= 3 ? (int)parsenum(argv[2]) : 1000;
-		cmd_sweep(ms);
-	} else {
-		putstr("bad arguments\n");
-		return 1;
-	}
+          static void out_both(u32 c0, u32 c1)
+          {
+          	shift(0, c0 & 0xffu);
+          	shift(1, c1 & 0xffu);
+          	latch();
+          }
 
-	return 0;
-}
+          struct ts { int s; int ns; };
 
-/* tiny strcmp, no libc */
-static int my_strcmp(const char *a, const char *b)
-{
-	while (*a && *a == *b) { a++; b++; }
-	return (unsigned char)*a - (unsigned char)*b;
-}
+          static void sleep_ms(u32 ms)
+          {
+          	struct ts t;
+          	u32 s = 0;
 
-/* entry point */
-__asm__(
-".global _start\n"
-"_start:\n"
-"  ldr r0, [sp]\n"
-"  add r1, sp, #4\n"
-"  bl main\n"
-"  mov r0, #0\n"
-"  mov r7, #1\n"
-"  svc #0\n");
+          	while (ms >= 1000u) {
+          		s++;
+          		ms -= 1000u;
+          	}
+          	t.s  = (int)s;
+          	t.ns = (int)(ms * 1000000u);
+          	x_sleep(&t);
+          }
+
+          /* ---- commands ---------------------------------------------------------- */
+
+          static void cmd_info(void)
+          {
+          	putstr("PINMUX0 "); puthex(PINMUX0);
+          	putstr("PINMUX1 "); puthex(PINMUX1);
+          	putstr("DIR23   "); puthex(DIR23);
+          	putstr("OUT23   "); puthex(OUT23);
+          	putstr("IN23    "); puthex(IN23);
+          }
+
+          static void cmd_pinmux(void)
+          {
+          	u32 v = PINMUX1;
+
+          	putstr("before  "); puthex(v);
+          	if (v & 0x100u) {
+          		PINMUX1 = (v & ~0x100u) | 1u;   /* drop SPI, keep UART0 */
+          		putstr("after   "); puthex(PINMUX1);
+          	} else {
+          		putstr("SPI bit already 0, nothing to do\n");
+          	}
+          }
+
+          static void cmd_dir(void)
+          {
+          	CLR23 = M_ALL;          /* force the four lines low first */
+          	DIR23 &= ~M_ALL;        /* DaVinci DIR: 0 = output, 1 = input */
+          	putstr("DIR23   "); puthex(DIR23);
+          	putstr("OUT23   "); puthex(OUT23);
+          }
+
+          /* ---- the test table ---------------------------------------------------- */
+
+          #define MAXC 64
+          static const char *cname[MAXC];
+          static u32 c0v[MAXC];
+          static u32 c1v[MAXC];
+          static int ncomb;
+
+          static void add(const char *nm, u32 a, u32 b)
+          {
+          	if (ncomb < MAXC) {
+          		cname[ncomb] = nm;
+          		c0v[ncomb] = a;
+          		c1v[ncomb] = b;
+          		ncomb++;
+          	}
+          }
+
+          static void build_table(void)
+          {
+          	int i;
+
+          	ncomb = 0;
+          	for (i = 0; i < 8; i++) add("walk1", 1u << i, 0);          /* 1..8  */
+          	for (i = 0; i < 8; i++) add("walk1", 0, 1u << i);          /* 9..16 */
+          	for (i = 0; i < 8; i++) add("walk0", 0xffu & ~(1u << i), 0);  /* 17..24 */
+          	for (i = 0; i < 8; i++) add("walk0", 0, 0xffu & ~(1u << i));  /* 25..32 */
+          	add("all", 0xff, 0);        /* 33 */
+          	add("all", 0, 0xff);        /* 34 */
+          	add("all", 0xff, 0xff);     /* 35 */
+          	add("all", 0, 0);           /* 36 */
+          }
+
+          static void print_step(int i)
+          {
+          	putstr("---- step ");
+          	putdec((u32)(i + 1));
+          	putstr("/");
+          	putdec((u32)ncomb);
+          	putstr("  ");
+          	putstr(cname[i]);
+          	putstr("  chip0=0x");
+          	puthexbyte(c0v[i]);
+          	putstr("  chip1=0x");
+          	puthexbyte(c1v[i]);
+          	putstr(" ----\n");
+          }
+
+          static void prep(void)             /* pinmux + direction, prints result */
+          {
+          	u32 v = PINMUX1;
+
+          	if (v & 0x100u)
+          		PINMUX1 = (v & ~0x100u) | 1u;   /* SPI off, UART0 stays */
+          	CLR23 = M_ALL;
+          	DIR23 &= ~M_ALL;                    /* 0 = output */
+          	putstr("PINMUX1 "); puthex(PINMUX1);
+          	putstr("DIR23   "); puthex(DIR23);
+          }
+
+          static void cmd_table(void)
+          {
+          	int i;
+
+          	build_table();
+          	putstr("test table: "); putdec((u32)ncomb); putstr(" steps\n");
+          	for (i = 0; i < ncomb; i++)
+          		print_step(i);
+          }
+
+          static void cmd_cycle(u32 ms, u32 start)
+          {
+          	int i;
+          	int first = (int)start - 1;
+
+          	build_table();
+          	if (ms == 0)
+          		ms = 1000;
+          	if (first < 0 || first >= ncomb)
+          		first = 0;
+
+          	prep();
+          	putstr("cycling "); putdec((u32)ncomb);
+          	putstr(" combinations, "); putdec(ms);
+          	putstr(" ms each, loop forever.\n");
+          	putstr("Ctrl-C stops and leaves the last combination on the pins.\n");
+
+          	for (;;) {
+          		for (i = first; i < ncomb; i++) {
+          			print_step(i);
+          			out_both(c0v[i], c1v[i]);
+          			sleep_ms(ms);
+          		}
+          		first = 0;
+          		putstr("---- end of pass, starting again ----\n");
+          	}
+          }
+
+          static void cmd_sweep(u32 ms)
+          {
+          	int chip, bit;
+
+          	if (ms == 0)
+          		ms = 1000;
+          	prep();
+          	for (chip = 0; chip < 2; chip++) {
+          		for (bit = 0; bit < 8; bit++) {
+          			putstr(chip ? "chip1 bit " : "chip0 bit ");
+          			puthex(1u << bit);
+          			out_both(chip == 0 ? (1u << bit) : 0u,
+          			         chip == 1 ? (1u << bit) : 0u);
+          			sleep_ms(ms);
+          		}
+          	}
+          	putstr("sweep done, all zeros\n");
+          	out_both(0, 0);
+          }
+
+          int main(int argc, char **argv)
+          {
+          	int fd;
+          	long r;
+
+          	if (argc < 2) {
+          		putstr("usage: usb595 cycle [ms] [start] | table | info | pinmux | dir\n");
+          		putstr("       usb595 s <0|1> <hex> | l | w <0|1> <hex> | both <hex>\n");
+          		putstr("       usb595 set <hex0> <hex1> | sweep [ms]\n");
+          		return 1;
+          	}
+
+          	fd = x_open("/dev/mem", O_RDWR | O_SYNC);
+          	if (fd < 0) {
+          		putstr("open /dev/mem failed: mknod /dev/mem c 1 1\n");
+          		return 1;
+          	}
+
+          	r = x_mmap2(0, 0x1000, 3 /*RW*/, 1 /*MAP_SHARED*/, fd, (long)(GPIO_PA >> 12));
+          	if (r < 0) {
+          		putstr("mmap GPIO failed\n");
+          		return 1;
+          	}
+          	g = (volatile u32 *)r;
+
+          	r = x_mmap2(0, 0x1000, 3, 1, fd, (long)(CTRL_PA >> 12));
+          	if (r < 0) {
+          		putstr("mmap CTRL failed\n");
+          		return 1;
+          	}
+          	cm = (volatile u32 *)r;
+
+          	if (!my_strcmp(argv[1], "cycle")) {
+          		u32 ms = argc >= 3 ? parsedec(argv[2]) : 1000u;
+          		u32 st = argc >= 4 ? parsedec(argv[3]) : 1u;
+          		cmd_cycle(ms, st);
+          	} else if (!my_strcmp(argv[1], "table")) {
+          		cmd_table();
+          	} else if (!my_strcmp(argv[1], "info")) {
+          		cmd_info();
+          	} else if (!my_strcmp(argv[1], "pinmux")) {
+          		cmd_pinmux();
+          	} else if (!my_strcmp(argv[1], "dir")) {
+          		cmd_dir();
+          	} else if (!my_strcmp(argv[1], "s") && argc >= 4) {
+          		shift(parsenum(argv[2]) ? 1 : 0, parsenum(argv[3]));
+          	} else if (!my_strcmp(argv[1], "l")) {
+          		latch();
+          	} else if (!my_strcmp(argv[1], "w") && argc >= 4) {
+          		shift(parsenum(argv[2]) ? 1 : 0, parsenum(argv[3]));
+          		latch();
+          	} else if (!my_strcmp(argv[1], "both") && argc >= 3) {
+          		u32 v = parsenum(argv[2]);
+          		out_both(v, v);
+          	} else if (!my_strcmp(argv[1], "set") && argc >= 4) {
+          		out_both(parsenum(argv[2]), parsenum(argv[3]));
+          	} else if (!my_strcmp(argv[1], "sweep")) {
+          		u32 ms = argc >= 3 ? parsedec(argv[2]) : 1000u;
+          		cmd_sweep(ms);
+          	} else {
+          		putstr("bad arguments\n");
+          		return 1;
+          	}
+
+          	return 0;
+          }
+          EOF_C
+
+          cat > start.S <<'EOF_S'
+          @ start.S - entry point and raw syscall stubs for usb595
+          @ (ARMv5TE / EABI, TI DM6446).
+          @
+          @ Build together with usb595.c, see the workflow file usb595.yml.
+
+          	.text
+          	.arm
+
+          	.global _start
+          _start:
+          	ldr	r0, [sp]		@ argc
+          	add	r1, sp, #4		@ argv
+          	bl	main
+          	mov	r0, #0
+          	mov	r7, #1			@ __NR_exit
+          	svc	#0
+
+          	.global x_open
+          x_open:					@ (const char *path, int flags)
+          	mov	r2, #0			@ mode
+          	mov	r7, #5			@ __NR_open
+          	svc	#0
+          	bx	lr
+
+          	.global x_write
+          x_write:				@ (int fd, const void *buf, long len)
+          	mov	r7, #4			@ __NR_write
+          	svc	#0
+          	bx	lr
+
+          	.global x_mmap2
+          x_mmap2:				@ (addr, len, prot, flags, fd, pgoff)
+          	push	{r4, r5, lr}
+          	ldr	r4, [sp, #12]		@ 5th arg: fd
+          	ldr	r5, [sp, #16]		@ 6th arg: pgoff
+          	mov	r7, #192		@ __NR_mmap2
+          	svc	#0
+          	pop	{r4, r5, lr}
+          	bx	lr
+
+          	.global x_sleep
+          x_sleep:				@ (const struct timespec *ts)
+          	mov	r1, #0			@ rem = NULL
+          	mov	r7, #162		@ __NR_nanosleep
+          	svc	#0
+          	bx	lr
+          EOF_S
+
+      - name: Compile
+        run: |
+          arm-linux-gnueabi-gcc -marm -march=armv5te -mfloat-abi=soft \
+            -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+            -nostdlib -static -o usb595 usb595.c start.S
+          ls -l usb595
+          file usb595 || true
+
+      - name: Upload usb595
+        uses: actions/upload-artifact@v4
+        with:
+          name: usb595
+          path: usb595
