@@ -1,0 +1,166 @@
+name: Build vpbe_test (ARMv5TE Static)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install ARM cross compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-linux-gnueabi
+
+      - name: Create and compile vpbe_test
+        run: |
+          cat << 'EOF' > vpbe_test.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <string.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+
+          #define VPBE_BASE   0x01C72000U
+          #define VENC_OFF    0x0400U
+          #define OSD_OFF     0x0600U
+
+          /* Clean CMA reserved region in RAM (16 MB at 0x83000000) */
+          #define FB_PHYS     0x83000000U
+          #define FB_SIZE     (720 * 576 * 2)
+
+          static inline uint32_t rd32(volatile uint8_t *b, uint32_t off) {
+              return *(volatile uint32_t *)(b + off);
+          }
+
+          static inline void wr32(volatile uint8_t *b, uint32_t off, uint32_t val) {
+              *(volatile uint32_t *)(b + off) = val;
+          }
+
+          static void cmd_info(volatile uint8_t *vpbe) {
+              volatile uint8_t *venc = vpbe + VENC_OFF;
+              volatile uint8_t *osd  = vpbe + OSD_OFF;
+
+              printf("=== VENC Registers (0x01C72400) ===\n");
+              printf("VMOD    (0x00): 0x%08X\n", rd32(venc, 0x00));
+              printf("VIDCTL  (0x04): 0x%08X\n", rd32(venc, 0x04));
+              printf("VDPRO   (0x08): 0x%08X\n", rd32(venc, 0x08));
+              printf("SYNCCTL (0x0C): 0x%08X\n", rd32(venc, 0x0C));
+              printf("DCLKCTL (0x18): 0x%08X\n", rd32(venc, 0x18));
+              printf("DACSEL  (0xF4): 0x%08X\n", rd32(venc, 0xF4));
+
+              printf("\n=== OSD Registers (0x01C72600) ===\n");
+              printf("MODE     (0x00): 0x%08X\n", rd32(osd, 0x00));
+              printf("VIDWINMD (0x04): 0x%08X\n", rd32(osd, 0x04));
+              printf("OSDWIN0MD(0x08): 0x%08X\n", rd32(osd, 0x08));
+              printf("OSDWIN1MD(0x0C): 0x%08X\n", rd32(osd, 0x0C));
+              printf("VIDWIN0OF(0x18): 0x%08X\n", rd32(osd, 0x18));
+              printf("VIDWIN1OF(0x1C): 0x%08X\n", rd32(osd, 0x1C));
+              printf("OSDWIN0OF(0x20): 0x%08X\n", rd32(osd, 0x20));
+              printf("OSDWIN1OF(0x24): 0x%08X\n", rd32(osd, 0x24));
+              printf("VIDWINADH(0x28): 0x%08X\n", rd32(osd, 0x28));
+              printf("VIDWIN0AD(0x2C): 0x%08X\n", rd32(osd, 0x2C));
+              printf("VIDWIN1AD(0x30): 0x%08X\n", rd32(osd, 0x30));
+              printf("OSDWINADH(0x34): 0x%08X\n", rd32(osd, 0x34));
+              printf("OSDWIN0AD(0x38): 0x%08X\n", rd32(osd, 0x38));
+              printf("OSDWIN1AD(0x3C): 0x%08X\n", rd32(osd, 0x3C));
+              printf("BASEPX   (0x40): 0x%08X\n", rd32(osd, 0x40));
+              printf("BASEPY   (0x44): 0x%08X\n", rd32(osd, 0x44));
+              printf("OSDWIN0XP(0x58): 0x%08X\n", rd32(osd, 0x58));
+              printf("OSDWIN0YP(0x5C): 0x%08X\n", rd32(osd, 0x5C));
+              printf("OSDWIN0XL(0x60): 0x%08X\n", rd32(osd, 0x60));
+              printf("OSDWIN0YL(0x64): 0x%08X\n", rd32(osd, 0x64));
+          }
+
+          static void switch_buffer(volatile uint8_t *vpbe) {
+              volatile uint8_t *osd = vpbe + OSD_OFF;
+              /* DM644x OSD/VID addresses are relative to 0x80000000 in 32-byte units:
+               * (0x83000000 - 0x80000000) >> 5 = 0x00180000
+               * Low 16 bits = 0x0000, High bits (bits 6:0 for win0) = 0x0018 */
+              uint32_t unit = (FB_PHYS - 0x80000000U) >> 5;
+              uint32_t lo = unit & 0xFFFFU;
+              uint32_t hi = (unit >> 16) & 0x7FU;
+
+              wr32(osd, 0x28, (hi << 8) | hi); /* VIDWINADH */
+              wr32(osd, 0x2C, lo);             /* VIDWIN0ADL */
+              wr32(osd, 0x30, lo);             /* VIDWIN1ADL */
+
+              wr32(osd, 0x34, (hi << 8) | hi); /* OSDWINADH */
+              wr32(osd, 0x38, lo);             /* OSDWIN0ADL */
+              wr32(osd, 0x3C, lo);             /* OSDWIN1ADL */
+          }
+
+          int main(int argc, char **argv) {
+              if (argc < 2) {
+                  printf("Usage: %s info | black | bars\n", argv[0]);
+                  return 1;
+              }
+
+              int fd = open("/dev/mem", O_RDWR | O_SYNC);
+              if (fd < 0) {
+                  perror("open /dev/mem");
+                  return 1;
+              }
+
+              volatile uint8_t *vpbe = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, VPBE_BASE);
+              if (vpbe == MAP_FAILED) {
+                  perror("mmap vpbe");
+                  close(fd);
+                  return 1;
+              }
+
+              if (!strcmp(argv[1], "info")) {
+                  cmd_info(vpbe);
+              } else if (!strcmp(argv[1], "black") || !strcmp(argv[1], "bars")) {
+                  uint16_t *fb = mmap(NULL, 0x100000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, FB_PHYS);
+                  if (fb == MAP_FAILED) {
+                      perror("mmap fb");
+                      return 1;
+                  }
+
+                  if (!strcmp(argv[1], "black")) {
+                      memset(fb, 0x00, 0x100000);
+                      switch_buffer(vpbe);
+                      printf("Switched OSD/VID buffer to 0x%08X (BLACK).\n", FB_PHYS);
+                  } else {
+                      /* 8 vertical color bars in RGB565 (720x576) */
+                      uint16_t colors[8] = {
+                          0xFFFF, /* White */
+                          0xFFE0, /* Yellow */
+                          0x07FF, /* Cyan */
+                          0x07E0, /* Green */
+                          0xF81F, /* Magenta */
+                          0xF800, /* Red */
+                          0x001F, /* Blue */
+                          0x0000  /* Black */
+                      };
+                      for (int y = 0; y < 576; y++) {
+                          for (int x = 0; x < 720; x++) {
+                              int bar = (x * 8) / 720;
+                              fb[y * 720 + x] = colors[bar];
+                          }
+                      }
+                      switch_buffer(vpbe);
+                      printf("Switched OSD/VID buffer to 0x%08X (RGB565 COLOR BARS).\n", FB_PHYS);
+                  }
+                  munmap(fb, 0x100000);
+              } else {
+                  printf("Unknown command: %s\n", argv[1]);
+              }
+
+              munmap((void *)vpbe, 0x1000);
+              close(fd);
+              return 0;
+          }
+          EOF
+
+          arm-linux-gnueabi-gcc -march=armv5te -static -Os -s vpbe_test.c -o vpbe_test
+          ls -lh vpbe_test
+
+      - name: Upload vpbe_test
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpbe_test
+          path: vpbe_test
