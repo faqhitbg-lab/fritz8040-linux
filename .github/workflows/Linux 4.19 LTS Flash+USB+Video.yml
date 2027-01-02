@@ -211,8 +211,8 @@ jobs:
           #include <linux/platform_data/simplefb.h>
 
           static struct resource fritz8040_fb_res = {
-              .start = 0x83000000,
-              .end   = 0x83000000 + 0x100000 - 1,
+              .start = 0x83E00000,
+              .end   = 0x83E00000 + 0x100000 - 1,
               .flags = IORESOURCE_MEM,
           };
 
@@ -228,7 +228,7 @@ jobs:
               void __iomem *ctrl = ioremap(0x01C40000, 0x1000);
               void __iomem *gpio = ioremap(0x01C67000, 0x1000);
               void __iomem *vpbe = ioremap(0x01C72000, 0x1000);
-              void __iomem *fb   = ioremap(0x83000000, 0x100000);
+              void __iomem *fb   = ioremap(0x83E00000, 0x100000);
               u32 v;
               int i;
 
@@ -276,14 +276,13 @@ jobs:
               udelay(10);
               __raw_writel(0x80U, gpio + 0x44);
 
-              /* Clear framebuffer and point OSD0 to 0x83000000 */
+              /* Clear framebuffer and point OSD0 to 0x83E00000 (keep EVA sync/BASEPX) */
               if (fb) {
                   memset_io(fb, 0, 0x100000);
                   iounmap(fb);
               }
               if (vpbe) {
-                  __raw_writel(0x00000094U, vpbe + 0x0640); /* BASEPX: center horizontally */
-                  __raw_writel(0x83000000U, vpbe + 0x0638); /* OSDWIN0AD = 0x83000000 */
+                  __raw_writel(0x83E00000U, vpbe + 0x0638); /* OSDWIN0AD = 0x83E00000 */
                   iounmap(vpbe);
               }
 
@@ -357,7 +356,7 @@ jobs:
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_UID 0
           ./scripts/config --set-val CONFIG_INITRAMFS_ROOT_GID 0
 
-          ./scripts/config --set-str CONFIG_CMDLINE "console=tty0 console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=64M@0x80000000 cma=15M@0x83100000 rdinit=/init clk_ignore_unused"
+          ./scripts/config --set-str CONFIG_CMDLINE "console=tty0 console=ttyS0,345600n8 earlycon=uart8250,mmio32,0x01c20000 mem=62M@0x80000000 rdinit=/init clk_ignore_unused"
           ./scripts/config --enable CONFIG_CMDLINE_FORCE
           ./scripts/config --enable CONFIG_SERIAL_8250
           ./scripts/config --enable CONFIG_SERIAL_8250_CONSOLE
